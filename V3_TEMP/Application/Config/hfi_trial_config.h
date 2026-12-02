@@ -1,0 +1,13 @@
+#pragma once
+
+/* HFI-to-HSO bench trial. Mechanical RPM and phase-peak A. */
+#define FW_TRIAL_TARGET_RPM 200.0f
+#define FW_TRIAL_MAX_RPM (FW_TRIAL_TARGET_RPM + 150.0f)
+#define FW_TRIAL_ACCEL_RPM_S 3000.0f
+#define FW_TRIAL_START_MAX_MS 9500u
+#define FW_TRIAL_RUN_MS 30000u
+#define FW_TRIAL_PLATEAU_MS 300u
+#define FW_TRIAL_PLATFORM_TOLERANCE_RPM (0.06f * FW_TRIAL_TARGET_RPM)
+#define FW_TRIAL_START_IQ_LIMIT_A 3.0f
+#define FW_TRIAL_HANDOFF_TIMEOUT_S 0.75f
+#define FW_TRIAL_BRAKE_IQ_MAX_A 2.0f

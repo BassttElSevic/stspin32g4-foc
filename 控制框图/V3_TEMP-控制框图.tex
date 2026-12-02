@@ -1,0 +1,426 @@
+% !TeX program = xelatex
+% Self-contained TikZ source. Compile with XeLaTeX or Tectonic.
+\documentclass[11pt]{article}
+\usepackage[a4paper,landscape,left=13mm,right=13mm,top=9mm,bottom=9mm]{geometry}
+\usepackage{fontspec,xeCJK,amsmath,amssymb,tikz}
+\usepackage[unicode,hidelinks,bookmarksopen=true]{hyperref}
+\hypersetup{pdftitle={V3\_TEMP 电机控制框图},pdfsubject={默认 I/f 与 HSO 控制及可选 HFI 路径}}
+\usetikzlibrary{arrows.meta,calc,positioning}
+\IfFontExistsTF{Microsoft YaHei}{\setCJKmainfont{Microsoft YaHei}\setCJKsansfont{Microsoft YaHei}\setCJKmonofont{Microsoft YaHei}}{\setCJKmainfont{FandolHei-Regular}\setCJKsansfont{FandolHei-Regular}\setCJKmonofont{FandolHei-Regular}}
+\IfFontExistsTF{Times New Roman}{\setmainfont{Times New Roman}}{}
+\IfFontExistsTF{Arial}{\setsansfont{Arial}}{}
+\IfFontExistsTF{Consolas}{\setmonofont{Consolas}[Scale=.92]}{}
+\renewcommand{\familydefault}{\sfdefault}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0pt}
+\definecolor{ink}{HTML}{182E3B}
+\definecolor{muted}{HTML}{405866}
+\definecolor{rulec}{HTML}{B7C9CC}
+\definecolor{signal}{HTML}{264657}
+\definecolor{blue}{HTML}{155B82}
+\definecolor{green}{HTML}{196956}
+\definecolor{amber}{HTML}{84601B}
+\definecolor{pblue}{HTML}{EBF4FA}
+\definecolor{pgreen}{HTML}{E9F5EF}
+\definecolor{pamber}{HTML}{FCF5E6}
+\color{ink}
+\newcommand{\src}[1]{{\ttfamily\detokenize{#1}}}
+\tikzset{
+ blk/.style={draw=signal,fill=white,line width=.65pt,rounded corners=1.2mm,align=center,inner xsep=6pt,inner ysep=6.5pt,outer sep=.6pt,text=ink},
+ proc/.style={blk,fill=pblue,draw=blue},
+ sense/.style={blk,fill=pgreen,draw=green},
+ gate/.style={blk,fill=pamber,draw=amber},
+ edge/.style={-{Stealth[length=2.4mm,width=1.65mm]},line width=.8pt,draw=signal,rounded corners=.8mm},
+ ctl/.style={edge,dashed,draw=muted},
+ lab/.style={font=\small,fill=white,inner sep=1.7pt,align=center,text=ink},
+ note/.style={anchor=west,align=left,font=\small,text=muted,inner sep=1.5pt},
+ sum/.style={circle,draw=signal,fill=white,minimum size=6.8mm,inner sep=0pt,line width=.8pt},
+ junction/.style={circle,fill=signal,inner sep=1.45pt},
+ part/.style={anchor=west,align=left,font=\small\bfseries,text=blue,inner sep=0pt}}
+\newcommand{\sheet}[3]{\def\sheetref{#3}\pdfbookmark[1]{#1}{sheet-\thepage}%
+{\fontsize{8.8}{10}\selectfont\bfseries\color{blue} V3\_TEMP\hspace{2mm}/\hspace{2mm}电机控制\hfill MN501-S KV240\hspace{2mm}/\hspace{2mm}STSPIN32G4\par}
+\vspace{.13cm}{\fontsize{23}{27}\selectfont\bfseries #1\par}
+\vspace{.06cm}{\small\color{muted}#2\par}\vspace{.13cm}{\color{rulec}\hrule height .5pt}\vspace{.16cm}\noindent}
+\def\sheetend{\par\vfill{\color{rulec}\hrule height .45pt}\vspace{.11cm}\noindent
+\begin{minipage}[c]{.935\linewidth}\fontsize{8.3}{10.1}\selectfont\color{muted}源码定位\enspace\sheetref\end{minipage}\hfill{\small\bfseries\color{blue}\thepage}\par\newpage}
+\renewcommand{\boldsymbol}[1]{\pmb{#1}}
+\begin{document}
+
+\sheet{无传感器电机控制总图}{默认构建进入 RUN 后的闭环。沿上排从命令读到电机，沿下排从实测电流和端电压读回调节器。}{\src{Makefile} 6--16，\src{motor_registry.c} 22--37，\src{motor_run.c} 32--62，\src{control_pipeline.c} 135--199，\src{hso_observer.c} 的 \src{HsoObserver_Step}}
+\begin{tikzpicture}[x=1cm,y=1cm]
+\path[use as bounding box] (0,0) rectangle (26.8,-14.6);
+\node[part] at (.14,-.43) {命令与调节};
+\node[part] at (23.10,-.43) {被控对象};
+\node[blk,text width=2.25cm] (cmd) at (1.47,-2.12) {速度命令\\或电流命令};
+\node[proc,text width=3.48cm] (run) at (5.72,-2.12) {\textbf{给定生成}\\速度斜坡、LADRC\\电流模式直通};
+\node[gate,text width=2.85cm] (lim) at (10.12,-2.12) {\textbf{电流保护}\\回馈限制\\$dq$ 矢量限流};
+\node[proc,text width=3.7cm] (ctrl) at (15.0,-2.12) {\textbf{电流调节}\\$\boldsymbol e=\boldsymbol i^*_{dq}-\boldsymbol i_{dq}$\\双 PI、速度前馈、限压};
+\node[proc,text width=3.12cm] (mod) at (20.0,-2.12) {\textbf{逆 Park、SVPWM}\\CCR 预装载\\下一更新事件生效};
+\node[blk,text width=2.95cm] (plant) at (24.56,-2.12) {\textbf{三相逆变桥}\\MN501-S 电机\\$p=14$ 对极};
+\draw[edge] (cmd)--(run);
+\draw[edge] (run)--node[lab,above]{$i^*_{dq}$}(lim);
+\draw[edge] (lim)--node[lab,above]{$i^*_{dq,\lim}$}(ctrl);
+\draw[edge] (ctrl)--node[lab,above]{$v_{dq}$}(mod);
+\draw[edge] (mod)--node[lab,above]{$D_{UVW}$}(plant);
+\node[sense,text width=4.05cm] (shunt) at (24.25,-5.64) {\textbf{低侧分流采样}\\同步采 U/W 或 V/W\\由 $i_U+i_V+i_W=0$ 补第三相};
+\node[sense,text width=3.4cm] (park) at (15.0,-5.64) {\textbf{Clarke、Park}\\用 $\theta_i$ 得到 $i_d,i_q$};
+\draw[edge] (plant.south)--(plant.south |- shunt.north);
+\draw[edge] (shunt.west)--node[lab,above,pos=.34]{$\boldsymbol i_{UVW}$}(park.east);
+\coordinate (branch) at (20.1,-5.64);\node[junction] at (branch){};
+\draw[edge] (park.north)--node[lab,right]{$i_d,i_q$}(ctrl.south);
+\draw[edge] (park.west) -- node[lab,above,pos=.56]{实测 $i_q$，供速度 ESO} (6.5,-5.64) -- ([xshift=.78cm]run.south);
+\node[sense,text width=2.95cm] (volts) at (24.72,-9.13) {\textbf{端电压 ADC}\\$u_U,u_V,u_W$\\每个控制帧五次扫描};
+\node[sense,text width=3.08cm] (align) at (20.10,-9.13) {\textbf{时间对齐与分组}\\插值电流、组内均值\\变换至 $\alpha\beta$ 坐标};
+\node[sense,text width=4.07cm] (hso) at (14.65,-9.13) {\textbf{阻抗补偿与 HSO}\\测量残差修正、观测、品质检查\\保留有效估计与测量时标};
+\node[proc,text width=3.0cm] (angles) at (8.56,-9.13) {\textbf{角度外推}\\按 $t_i,t_{\rm latch}$\\分别计算 $\theta_i,\theta_u$};
+\draw[edge] (plant.east)--(26.76,-2.12) |- (volts.east);
+\draw[edge] (volts)--(align);
+\draw[edge] (branch)--(align.north);
+\draw[edge] (align)--node[lab,above]{$\bar u,\bar i$}(hso);
+\draw[edge] (hso)--node[lab,above]{$\hat\theta_e,\hat\omega_e$}(angles);
+\draw[edge] ([xshift=-.36cm]hso.south) -- ++(0,-.65) -| node[lab,pos=.38,below]{机械速度反馈 $\hat\omega_m=\hat\omega_e/p$} ([xshift=-.76cm]run.south);
+\draw[edge] (angles.north) -- (8.56,-7.0) -| node[lab,pos=.43,above]{$\theta_i$} ([xshift=-.55cm]park.south);
+\node[lab,anchor=south,text=blue] (angU) at (20,-.64) {$\theta_u$};
+\draw[edge] (angU.south)--(mod.north);
+\node[lab,anchor=south,text=blue] (spd) at (15,-.64) {$\hat\omega_e$};
+\draw[edge] (spd.south)--(ctrl.north);
+\node[lab,anchor=south] (bus) at (10.12,-.64) {$V_{\rm dc}$};
+\draw[edge] (bus.south)--(lim.north);
+\node[note,anchor=north west,text width=12.45cm] at (.12,-12.17) {\textbf{两条反馈回路}\quad 电流采样每帧返回双 PI。HSO 的转速估计与快帧实测 $i_q$ 一起进入 1 kHz 速度环。图上方的 $\theta_u$、$\hat\omega_e$ 来自下方的角度外推与观测支路，分别用于逆 Park 和解耦。};
+\node[note,anchor=north west,text width=12.48cm] at (13.82,-12.17) {\textbf{从静止到这张图}\quad 上电校准后，收到启动与非零给定才会驱动。先以固定角度对齐，再由 I/f 产生旋转场，最后渐变到 HSO 估计。母线实测值还参与电压限幅与调制。电机框表示实物接口，其机械传递函数未在工程中给出。};
+\end{tikzpicture}
+\sheetend
+
+% Formal build; sources are unmodified.  Coordinates are centimetres.
+\sheet{上电、启动与保护}{应用状态决定桥臂能否输出，电机状态决定快速电流环采用哪一组参考。}{\src{system.c}、\src{app.c}、\src{pwm_driver.c}、\src{start_if.c}、\src{motor_supervisor.c}、\src{failure_config.c}}
+\begin{tikzpicture}[x=1cm,y=1cm]
+\node[blk,text width=3.55cm,minimum height=1.8cm] (boot) at (2.0,-1.0) {\textbf{BOOT}\\驱动器初始化\\功率桥关闭};
+\node[sense,text width=4.45cm,minimum height=1.8cm] (cal) at (8.65,-1.0) {\textbf{CALIBRATING}\\桥关断，三路零电流采样\\各取 1024 帧均值};
+\node[blk,text width=3.45cm,minimum height=1.8cm] (idle) at (15.1,-1.0) {\textbf{IDLE}\\等待启动请求\\及非零命令};
+\node[proc,text width=5.4cm,minimum height=1.8cm] (active) at (23.15,-1.0) {\textbf{ACTIVE}\\电机监控器已启动\\PWM 准备后才执行电流环};
+\draw[edge] (boot) -- node[lab,above]{驱动器就绪} (cal);
+\draw[edge] (cal) -- node[lab,above]{校准通过} (idle);
+\draw[edge] (idle) -- node[lab,above]{已使能，命令非零} (active);
+\draw[ctl] (active.south) -- node[lab,right,align=left]{桥臂预充 10 ms\\零矢量稳定 1 ms} (23.15,-3.51);
+\node[proc,text width=5.35cm,minimum height=2.05cm,anchor=north] (align) at (23.15,-3.51) {\textbf{STARTING / ALIGN}\\固定电角度，$i_q^*=0$\\$i_d^*$ 在 100 ms 内升至 0.75 A};
+\node[proc,text width=4.4cm,minimum height=2.05cm] (rev) at (15.48,-4.535) {\textbf{STARTING / REVUP}\\I/f 旋转磁场给定\\同步采集端电压与电流};
+\node[gate,text width=4.15cm,minimum height=2.05cm] (blend) at (8.25,-4.535) {\textbf{HANDOVER / BLEND}\\用 50 ms 渐变角度、速度\\及电流参考坐标};
+\node[sense,text width=3.45cm,minimum height=2.05cm] (run) at (2.05,-4.535) {\textbf{RUN}\\HSO 闭环\\速度或电流模式};
+\draw[edge] (align.west) -- node[lab,above]{对齐通过} (rev.east);
+\draw[edge] (rev.west) -- node[lab,above]{合格 75 ms} (blend.east);
+\draw[edge] (blend.west) -- node[lab,above]{$s=1$} (run.east);
+\draw[ctl] (blend.south) -- ++(0,-0.66) -| node[lab,pos=.26,below]{交接被拒，清零渐变进度} (rev.south);
+\node[note,anchor=north west,text width=12.55cm] at (0.05,-6.94) {\textbf{进入 RUN 的那一帧}\\
+观测任务在屏蔽快速中断的临界区提交交接。保留渐变后的角度与电流参考，令速度斜坡从估计转速起步，外环输出匹配该帧 $i_q^*$。首个 RUN 生效周期为最后已提交 PWM 生效周期加一。随后 $i_d^*$ 以 $20\,\mathrm{A/s}$ 追向命令值，追上后直接使用命令。};
+\node[note,anchor=north west,text width=12.65cm] at (13.78,-6.94) {\textbf{有效方向和速度窗}\\
+启动方向取速度命令或电流命令 $i_q$ 的符号，零值回落到 $+1$。HSO 品质检查要求数值有效、转向相符、磁链相对误差 $\le55\%$，且机械速度误差 $\le 25\,\mathrm{rpm}+0.15|n_{\rm base}|$。启动取 I/f 为基准，RUN 取上次估计为基准。速度模式过零时允许条件反向。};
+\node[gate,text width=7.6cm,anchor=north west,minimum height=2.46cm] (fault) at (0.03,-10.08) {\textbf{锁存故障 $\longrightarrow$ FAULT}\\
+母线超出 $[8,28]$ V、任一相 $|i|\ge40$ A、采样窗口或秩无效、PWM 写入违规、驱动器故障或控制超时等，立即关闭桥臂。};
+\node[gate,text width=7.6cm,anchor=north west,minimum height=2.46cm] (timer) at (9.35,-10.08) {\textbf{观测丢失、启动超时}\\
+RUN 短暂无效保留上次有效估计。失效或估计年龄达到 120 ms 则锁存。ALIGN 在 850 ms 仍未通过，或 I/f 超出等待时限，亦锁存。};
+\node[blk,text width=7.6cm,anchor=north west,minimum height=2.46cm] (stop) at (18.7,-10.08) {\textbf{停机 $\longrightarrow$ IDLE}\\
+STOP 或已激活的 CAN 电流／速度命令达到 200 ms 未刷新，关闭 PWM、停止观测、复位速度环、清空命令和使能。};
+\node[note,anchor=north west,text width=26cm] at (0.05,-13.12) {FAULT 复位需显式清故障、门极驱动重新就绪、电机已停止且输出关闭。随后返回 CALIBRATING，重新采集零点。};
+\end{tikzpicture}
+\sheetend
+
+\sheet{I/f 强制旋转场与 HSO 交接}{从固定电角度到估计角度，快速电流环始终使用同一组 PI。}{\src{start_if.c}、\src{if_field.c}、\src{motor_reference.c}、\src{hso_observer.c}、\src{hso_module.c}、\src{hso_blend_window.h}}
+\begin{tikzpicture}[x=1cm,y=1cm]
+\node[proc,text width=5.4cm,minimum height=2cm] (field) at (2.95,-1.24) {\textbf{I/f 磁场发生器}\\机械转速限斜率、梯形积分\\输出 $\theta_f,\ \omega_{e,f},\ \boldsymbol i^*_{dq,f}$};
+\node[sense,text width=5.2cm,minimum height=2cm] (est) at (2.95,-4.48) {\textbf{HSO 估计}\\在端电压时间戳 $t_v$ 得到\\$\hat\theta_e,\ \hat\omega_e,\ |\hat\psi|$};
+\node[gate,text width=5.25cm,minimum height=2cm] (valid) at (10.7,-4.48) {\textbf{平台确认与品质检查}\\取得平台校正后重新置角\\有效观测连续 75 ms};
+\node[proc,text width=5.25cm,minimum height=2cm] (delta) at (10.7,-1.24) {\textbf{角度误差}\\估计角外推至电流帧 $t_i$\\取与 $\theta_f$ 之差的最短有符号弧};
+\node[gate,text width=4.05cm,minimum height=2cm] (smooth) at (17.65,-1.24) {\textbf{平滑渐变}\\$s\gets\min(1,s+\Delta t/T)$\\$h=3s^2-2s^3$};
+\node[proc,text width=4.85cm,minimum height=2cm] (ref) at (23.98,-1.24) {\textbf{电流环参考}\\$\theta_b,\ \omega_{e,b},\ \boldsymbol i^*_{dq,b}$\\带采样时间戳 $t_i$};
+\draw[edge] (field.east) -- (delta.west);
+\draw[edge] (est.north) -- ++(0,.46) -| ([xshift=-1.2cm]delta.south);
+\draw[edge] (est.east) -- (valid.west);
+\draw[ctl] (valid.east) -| node[lab,pos=.26,above]{放行／保持} (smooth.south);
+\draw[edge] (delta.east) -- node[lab,above,font=\footnotesize]{$\delta,\,\hat\omega_e$} (smooth.west);
+\draw[edge] (smooth.east) -- node[lab,above,font=\footnotesize]{$h,\delta,\hat\omega_e$} (ref.west);
+\draw[edge] (field.north) -- ++(0,.19) -| ([xshift=.95cm]ref.north);
+\node[note,anchor=north west,text width=10.2cm] at (15.85,-5.13) {正常渐变时，$T=0.05$ s。速度单项轻微越窗时，增宽 $3$ rpm 后若仍合格，可保留上次参考最多 $3$ ms。其余拒绝转回 REVUP。};
+\node[note,anchor=north west,text width=12.65cm] at (0.05,-6.85) {\textbf{固定磁场与 I/f 参考}\\
+ALIGN 对 $i_{\alpha\beta}$ 以 $a=\Delta t/(1\,\mathrm{ms}+\Delta t)$ 低通。达到 100 ms 后，两轴与 $(0.75,0)$ A 的误差分别小于 0.40 A，持续 80 ms。总时长至少 200 ms，且 HSO 零偏就绪才进入 REVUP。采样零偏还要求时长 $>120$ ms、帧号模 8 为零、两轴误差分别小于 $0.16,0.12$ A，且端电压有效。取 $u_{\alpha\beta}-R_s i_{\alpha\beta}$ 均值，至少 50 样本且各轴绝对值 $\le80$ mV。};
+\node[note,anchor=north west,text width=12.8cm] at (13.7,-6.85) {\textbf{平台残差与置角}\\
+I/f 首个 REVUP 观测组以零角置位 HSO。平台要求 $|n_f|\ge0.995|n_{\rm goal}|>0$ 且增速阶段已满 300 ms。取 $u-R_s i$ 相邻两个电周期的时间加权均值。各周期直流各轴 $\le80$ mV，旋转基波幅值为 $|\omega_{e,f}|\psi_N$ 的 $55\%$ 至 $155\%$，相邻均值矢量差 $\le8$ mV。用 20 ms 过渡到两均值的平均，首次完成时按电压时间戳重新置角。};
+\node[note,anchor=north west,text width=12.65cm] at (0.05,-10.27) {\textbf{REVUP 每个快速电流周期}\\
+$n_f$ 以 $600\,\mathrm{rpm/s}$ 追目标。速度命令取 $|n_{\rm goal}|=\min(90,|n^*|)$ rpm，电流命令取 $90$ rpm（$i_q^*=0$ 时为零）。$\theta_f\gets\mathrm{wrap}[\theta_f+\tfrac12p(\omega_{m,f}^{-}+\omega_{m,f})\Delta t]$，$p=14$。$i_d^*=0.75$ A，$i_q^*$ 在 150 ms 内由零升至带方向的 $3$ A，电流模式另受 $|i_{q,\rm cmd}|$ 限制。未到平台时限为 8.5 s，已到平台时延至 10.5 s。};
+\node[note,anchor=north west,text width=12.8cm] at (13.7,-10.27) {\textbf{HANDOVER 每个合格的观测组}\\
+$\delta=\mathrm{arc}[\hat\theta_e+\hat\omega_e(t_i-t_v)-\theta_f]$，$\theta_b=\mathrm{wrap}(\theta_f+h\delta)$。\par
+$\omega_{e,b}=\omega_{e,f}+h(\hat\omega_e-\omega_{e,f})+6s(1-s)\delta/T$。\par
+$\boldsymbol i^*_{dq,b}=\mathrm{Park}(\boldsymbol i^*_{dq,f},h\delta)$，使定子电流参考矢量在坐标系过渡时连续。默认构建中，交接期间阻抗补偿的模型速度继续取 $\omega_{e,f}$。};
+\end{tikzpicture}
+\sheetend
+
+\sheet{RUN 的速度环与电流给定}{外环每 1 ms 更新一次。速度模式用 HSO 估计转速与实测转矩电流估计扰动，电流模式直接接收两轴给定。}{\src{motor_run.c} 11--62，\src{speed_controller.c} 44--83，\src{ladrc_speed.c} 19--50，\src{motor_supervisor.c} 94--126}
+\begin{tikzpicture}[x=1cm,y=1cm]
+\node[blk,text width=2.5cm] (cmd) at (1.55,-1.3) {机械速度指令\\$\omega_{\rm cmd}$};
+\node[proc,text width=3.45cm] (ramp) at (5.6,-1.3) {速度给定斜坡\\$r\gets\operatorname{slew}(r,\omega_{\rm cmd},aT)$};
+\node[proc,text width=4.55cm] (law) at (11.65,-1.3) {LADRC 控制律\\$u=[\omega_c(r-z_1)-z_2]/b_0$};
+\node[gate,text width=2.95cm] (mux) at (17.7,-1.3) {按命令模式选取\\$q$ 轴给定};
+\node[proc,text width=4.15cm] (out) at (24.05,-1.3) {发布 RUN 参考快照\\$(i_d^*,i_q^*)$ 送快速任务};
+\draw[edge] (cmd)--(ramp);
+\draw[edge] (ramp)--node[lab,above]{$r$}(law);
+\draw[edge] (law)--node[lab,above]{速度模式}(mux);
+\draw[edge] (mux)--node[lab,above]{$i_q^*$}(out);
+\node[sense,text width=4.15cm] (speed) at (2.4,-4.05) {HSO 机械速度反馈\\$y=\widehat\omega_{e,\rm LP}/p,\quad p=14$};
+\node[sense,text width=4.15cm] (iq) at (2.4,-6.35) {电流环 Park 输出\\最近已完成快帧的 $i_q$};
+\node[proc,text width=6.55cm] (eso) at (11.65,-5.1) {二阶扩张状态观测器（ESO）\\[2pt]
+  $\epsilon=y-z_1$\\
+  $z_1^+=z_1+T(b_0i_q+z_2+2\omega_o\epsilon)$\\
+  $z_2^+=z_2+T\omega_o^2\epsilon$};
+\draw[edge] (speed.east) -- ++(0.6,0) |- ([yshift=4mm]eso.west);
+\draw[edge] (iq.east) -- ++(1.35,0) |- ([yshift=-4mm]eso.west);
+\draw[edge] (eso.north)--node[lab,right]{$z_1^+,z_2^+$}(law.south);
+\node[blk,text width=2.95cm] (cq) at (17.7,-4.55) {电流模式\\$i_{q,{\rm cmd}}$};
+\draw[edge] (cq.north)--(mux.south);
+\node[blk,text width=4.15cm] (id) at (24.05,-5.55) {$d$ 轴命令 $i_{d,{\rm cmd}}$\\接管时从已施加值按\\$20\,\mathrm{A/s}$ 释放，抵达后直通};
+\draw[edge] (id.north)--node[lab,right]{$i_d^*$}(out.south);
+\node[gate,anchor=north west,text width=12.35cm,align=left] at (0.25,-8.35) {\textbf{接管的第一个速度采样}\\
+  RUN 进入时，从估计机械速度初始化 $r$，并记录已施加的 $i_q^*$。由电流模式转入速度模式时也执行匹配。ESO 复位后的首次更新置 $z_1=y,\ z_2=0$。计算首次控制输出前，覆写 $z_2=\omega_c(r-z_1)-b_0i_{q,\rm applied}^*$，使新控制律接续上一快帧的给定。};
+\node[blk,anchor=north west,text width=12.15cm,align=left] at (14.05,-8.35) {\textbf{默认参数与接口}\\
+  $T=1$ ms，$a=1000$ rpm/s，$\omega_c=2\pi(1.25)$ rad/s，$\omega_o=2\pi(5)$ rad/s，$b_0=350\ (\mathrm{rad/s^2})/\mathrm A$。慢任务读取实测 $i_q$ 供 ESO，另读限幅后的 $i_q^*$ 用于输出匹配。若监督器已置输出限制，则本次发布 $i_q^*=0$。};
+\node[note,anchor=north west,text width=25.9cm] at (0.27,-12.38) {\textbf{构建选项}\quad \src{SPEED_CONTROLLER} 可选 PID（配置给出 $K_d=0$）或滑模，取代默认 LADRC。显式启用 \src{IF_HSO_RAMP_FF_TRIAL} 时，LADRC 在首次匹配后的各拍叠加给定斜坡前馈。HFI 试验构建另用 $a=3000$ rpm/s、$\omega_c=2\pi(15)$ rad/s。注册表给 HSO 开放电流和速度两种命令，连续 HFI 仅开放电流命令。};
+\end{tikzpicture}
+\sheetend
+
+\sheet{FOC 电流内环}{同一电流快帧使用两个电角度。Park 变换对准电流采样时刻，逆 Park 变换对准下一次 PWM 装载时刻。}{\src{control_pipeline.c} 138--205，\src{foc.c} 92--152，\src{protection.c} 18--36，\src{motor_reference.c} 44--47}
+\begin{tikzpicture}[x=1cm,y=1cm]
+\node[blk,text width=2.2cm] (ref) at (1.4,-1.65) {本帧参考\\$(i_d^*,i_q^*)$};
+\node[gate,text width=3.1cm] (prot) at (5.3,-1.65) {跟踪时先限制回馈\\再作 $dq$ 矢量限流};
+\node[circle,draw,thick,minimum size=8mm,inner sep=0pt] (dif) at (9.1,-1.65) {$\Sigma$};
+\node[proc,text width=2.55cm] (pii) at (12.1,-1.65) {两轴电流 PI\\逐轴限 $\pm15$ V};
+\node[circle,draw,thick,minimum size=8mm,inner sep=0pt] (add) at (15.1,-1.65) {$\Sigma$};
+\node[gate,text width=3.45cm] (lim) at (18.55,-1.65) {按 $U_{\max}$ 作 $dq$ 径向限幅\\$\boldsymbol v_b=\operatorname{lim}_{U_{\max}}(\boldsymbol v_r)$};
+\node[proc,text width=3.45cm] (inv) at (24.15,-1.65) {逆 Park 变换\\$R(\theta_u)\boldsymbol v_b$};
+\draw[edge] (ref)--(prot);
+\draw[edge] (prot)--node[pos=.86,above]{$+$}(dif);
+\draw[edge] (dif)--node[lab,above]{$\boldsymbol e$}(pii);
+\draw[edge] (pii)--node[pos=.82,above]{$+$}(add);
+\draw[edge] (add)--node[lab,above]{$\boldsymbol v_r$}(lim);
+\draw[edge] (lim)--node[lab,above]{$\boldsymbol v_b$}(inv);
+\node[sense,text width=2.65cm] (curr) at (1.65,-5.05) {重构三相电流\\$i_U,i_V,i_W$};
+\node[proc,text width=2.25cm] (clarke) at (5.3,-5.05) {Clarke\\$i_\alpha,i_\beta$};
+\node[proc,text width=2.45cm] (park) at (9.1,-5.05) {Park\\$R(-\theta_i)$};
+\node[proc,text width=5.1cm] (ff) at (15.1,-5.05) {解耦与反电动势前馈\\$\boldsymbol f=(-\omega L_qi_q,\ \omega(L_di_d+\psi_f))$};
+\node[proc,text width=3.45cm] (sv) at (24.15,-5.05) {SVPWM 与 CCR 预装载\\输出三个桥臂占空比};
+\draw[edge] (curr)--(clarke);\draw[edge] (clarke)--(park);
+\draw[edge] (park)--node[lab,right,pos=.48]{$i_d,i_q$}node[pos=.91,right]{$-$}(dif);
+\draw[edge] (park)--(ff);
+\draw[edge] (ff.north)--node[pos=.89,right]{$+$}(add.south);
+\draw[edge] (inv)--node[lab,right]{$v_\alpha,v_\beta$}(sv);
+\draw[ctl] (lim.north)-- ++(0,0.63) -| node[pos=.25,lab,above]{限幅反馈至两轴积分器} (pii.north);
+\node[sense,anchor=north west,text width=12.25cm,align=left] at (0.25,-7.25) {\textbf{角度与前馈速度}\quad $\theta(t)=\theta_0+\omega_e(t-t_0)$。令 $\theta_i=\theta(t_i)$，$\theta_u=\theta(t_{\rm latch})$。对齐时电角度为零，I/F 强制场按快帧推进。进入角度跟踪后，前馈取 $\omega=\omega_e$，跟踪关闭时取零。$\omega$ 在零与非零之间切换时，PI 积分状态补偿前馈跳变。};
+\node[gate,anchor=north west,text width=12.25cm,align=left] at (13.95,-7.25) {\textbf{电流与电压边界}\quad 回馈条件为 $i_q^*s<0$，$s$ 依机械速度符号，零速用监督器保存的方向。默认回馈上限为 $10\operatorname{clip}((26.8-V_{dc})/1.8,0,1)$ A。随后按模长限 $30$ A。试验配置相应为 $2$ A 和 $9.10$ A。基波电压上限 $U_{\max}=\min(15,\,m V_{dc}/\sqrt3)$，$m$ 取时序求解值。};
+\node[note,anchor=north west,text width=25.9cm] at (0.25,-11.48) {\textbf{连续 HFI 的接入点}\quad 仅在激励观测器实际使能时，保护前令 $i_d^*\gets\max(i_d^*,i_{d,\min})$ 并限 $|i_q^*|$。Clarke 输入和 $t_i$ 改取观测器给出的基波电流与对应时标。$U_{\max}$ 再减载波预留电压。逆 Park 的基波电压与激励 $\boldsymbol v_{\alpha\beta,\rm inj}$ 相加，再进 SVPWM。旋转 HFI 启动器若直接给出最终占空比，则当帧绕过本页 FOC。};
+\node[note,anchor=north west,text width=25.9cm] at (0.25,-13.08) {\textbf{弱磁}\quad 源树含 \src{field_weakening.c}。本工程没有调用其弱磁调节和混合函数，RUN 的 $i_d^*$ 路径由命令、接管释放、可选激励及电流保护决定。};
+\node[note,anchor=north west,text width=25.9cm] at (0.25,-14.02) {\textbf{坐标约定}\quad $i_\alpha=(2i_U-i_V-i_W)/3,\quad i_\beta=(i_V-i_W)/\sqrt3,\quad i_d=i_\alpha\cos\theta_i+i_\beta\sin\theta_i,\quad i_q=-i_\alpha\sin\theta_i+i_\beta\cos\theta_i$。};
+\end{tikzpicture}
+\sheetend
+
+\sheet{电流 PI、增益调度与调制器}{限幅发生在单轴 PI、两轴电压矢量和三相调制三个位置。积分器依据基波电压限幅结果更新。}{\src{pi_controller.c} 25--49，\src{foc.c} 54--151，\src{project_config.c} 14--91，\src{voltage_model.c} 25--48，\src{pwm_driver.c} 的 \src{Pwm_Commit}}
+\begin{tikzpicture}[x=1cm,y=1cm]
+\node[blk,text width=2.6cm] (e) at (1.65,-1.35) {单轴误差\\$e=i^*-i$};
+\node[proc,text width=3.6cm] (inc) at (6.25,-1.35) {$\delta=K_iT_i e$\\$u'=K_pe+I+\delta$};
+\node[gate,text width=3.7cm] (clip) at (11.65,-1.35) {单轴限幅\\$u=\operatorname{clip}(u',-15,15)$};
+\node[proc,text width=3.05cm] (tor) at (17.1,-1.35) {叠加该轴前馈\\$v_r=u+f$};
+\node[gate,text width=4.25cm] (vector) at (23.7,-1.35) {两轴共同限幅送出 $v_b$\\复核该轴 $u$ 与 $v_b-f$};
+\draw[edge] (e)--(inc);\draw[edge] (inc)--(clip);\draw[edge] (clip)--(tor);\draw[edge] (tor)--(vector);
+\node[blk,text width=7.4cm] (hold) at (9.15,-4.75) {若 $u=15,\ e>0$ 或 $u=-15,\ e<0$，令 $\delta_c=0$。其余令 $\delta_c=\delta$。\\本帧先写入 $I\gets I+\delta_c$。};
+\node[blk,text width=7.6cm] (undo) at (22.0,-4.75) {若该轴 $v_b\ne v_r$ 且 $[u-(v_b-f)]e>0$，撤回 $\delta_c$。本次复核后丢弃暂存增量。};
+\draw[ctl] (clip.south)-- ++(0,-.4) -| (hold.north);
+\draw[ctl] (vector.south)-- ++(0,-.4) -| (undo.north);
+\draw[edge] (hold.east)--node[lab,above]{$\delta_c$}(undo.west);
+\node[proc,anchor=north west,text width=12.2cm,align=left] at (0.25,-6.9) {\textbf{每 16 个已提交的 FOC 帧调度积分增益}\\
+  设 $\omega_i=2\pi\min(1000,0.1/T_i)$。基准为 $K_{p,d/q}=\omega_i L_{d/q}$、$K_{i,0}=\omega_i R_s$。将 16 帧的 $i_d,i_q$ 分别取均值，并用系数 $0.1$ 的一阶滤波得到 $\bar i_d,\bar i_q$。在 $10^{-6}<j^2<1.5^2$ 的区间内，以 $j=\sqrt{\bar i_d^2+\bar i_q^2}$ 对两条电阻表作线性插值，得 $r_\parallel,r_\perp$。\\[2pt]
+  $r_d=r_\perp+(r_\parallel-r_\perp)\bar i_d^2/j^2,\quad r_q=r_\parallel+r_\perp-r_d$。区间外二者为零。$30$ kHz 表的母线权重 $g=\operatorname{clip}[1+2\min(V_{dc}-23.4,\,23.6-V_{dc}),0,1]$。下次更新取 $K_{i,d/q}=K_{i,0}+\omega_i g r_{d/q}$。};
+\node[sense,anchor=north west,text width=12.1cm,align=left] at (14.05,-6.9) {\textbf{SVPWM 的共模偏置与脉宽预装载}\\
+  逆变换得 $v_U=v_\alpha,\ v_{V,W}=-v_\alpha/2\mathbin{\pm}\sqrt3\,v_\beta/2$。令 $h=\max v_{U,V,W},\ l=\min v_{U,V,W}$。若 $h-l>mV_{dc}$，取 $\gamma=mV_{dc}/(h-l)$，否则 $\gamma=1$。三相各得\\[2pt]
+  $\displaystyle D_j=\tfrac12+\frac{\gamma}{V_{dc}}\left(v_j-\frac{h+l}{2}\right),\qquad j\in\{U,V,W\}$。\\[2pt]
+  \src{Pwm_Commit} 四舍五入得到 $\operatorname{CCR}_j$。若跨度超预算 1 tick，仅钳住上端。超过 1 tick 则拒绝。若最大值仍高于允许值，三相同减公共偏移。通过状态、硬件故障、预装载窗口与截止检查后，由定时器更新使新比较值生效。};
+\node[note,anchor=north west,text width=25.9cm] at (0.25,-12.55) {$T_i$ 为电流帧周期。默认电机参数来自配置，$R_s=46.69$ m$\Omega$，$L_d=25.12\,\mu\mathrm H$，$L_q=22.03\,\mu\mathrm H$，$\psi_f=1.64$ mWb。$30$ kHz 默认表的七个节点如下。};
+\node[note,anchor=north west,text width=25.9cm] at (0.25,-13.43) {$(j\,[\mathrm A],r_\parallel\,[\Omega],r_\perp\,[\Omega])\;=\;(0,0,0),\ (0.35,0.853,0.540),\ (0.50,0.579,0.625),\ (0.65,0.445,0.659),\ (0.80,0.327,0.575),\ (1.00,0.213,0.370),\ (1.50,0,0)$。};
+\end{tikzpicture}
+\sheetend
+
+\sheet{采样、调度与 PWM 的生效时刻}{正式构建，控制帧 $k$。横向距离按板级时钟求解结果绘制。$t_i$ 是电流参考时刻，$t_{\rm latch}$ 是比较值生效时刻。}{\src{timing_solver.c} 98--122、249--308，\src{board_timing.c}，\src{carrier_clock.c}，\src{carrier_sampling.c}，\src{adc_driver.c}，\src{current_sensing.c}，\src{phase_sampling.c}}
+\begin{tikzpicture}[x=1cm,y=1cm]
+\path[use as bounding box] (0,0) rectangle (26.8,-14.7);
+\def\leftx{4.25}\def\rightx{25.56}
+% One horizontal unit on the timeline equals a fraction of 11320 timer ticks.
+\begin{scope}[shift={(\leftx,0)},x=0.0018825cm]
+\draw[signal!30] (0,-0.64)--(0,-6.50) (5660,-0.64)--(5660,-6.50) (11320,-0.64)--(11320,-6.50);
+\draw[blue,line width=1.0pt] (0,-2.05)--(2830,-.87)--(5660,-2.05)--(8490,-.87)--(11320,-2.05);
+\node[lab,anchor=south west,inner sep=0pt] at (0,-.50) {$t_k=0$};
+\node[lab,above,inner sep=0pt] at (5660,-.50) {$33.29~\mu$s};
+\node[lab,anchor=south east,inner sep=0pt] at (11320,-.50) {$t_{\rm latch}=66.59~\mu$s};
+\draw[signal!35] (0,-3.35)--(11320,-3.35);
+\foreach \t in {1509,3773,6037,8301,10565}{
+  \draw[green,line width=1.1pt] (\t,-3.35)--(\t,-2.91);
+  \fill[green] (\t,-2.91) circle[radius=1.65pt];}
+\draw[signal!35] (0,-4.68)--(11320,-4.68);
+\draw[green,line width=1.05pt] (3157,-4.68)--(3157,-4.36);
+\fill[green] (3320,-4.68) circle[radius=2.2pt];
+\draw[signal,line width=1.05pt] (3688,-4.68)--(3688,-4.36);
+\node[lab,anchor=east] at (3090,-4.05) {注入触发 $18.57~\mu$s};
+\node[lab,anchor=west] at (3750,-4.05) {JEOS $21.69~\mu$s};
+\node[lab,below] at (3320,-4.77) {$t_i=19.53~\mu$s};
+\draw[signal!35] (0,-6.12)--(11320,-6.12);
+\fill[pblue] (3688,-6.20) rectangle (11150,-5.81);
+\draw[blue,line width=.9pt] (3688,-5.81)--(11150,-5.81) (3688,-6.2)--(3688,-5.81) (11150,-6.2)--(11150,-5.81);
+\fill[pamber,draw=amber,line width=.45pt] (11150,-6.20) rectangle (11320,-5.81);
+\node[lab,above] at (7400,-5.76) {快速计算、提交 CCR 预装载值};
+\node[lab,below,anchor=north east] at (11200,-6.37) {截止 $65.59~\mu$s，预留 $1~\mu$s};
+\end{scope}
+\node[part] at (.13,-1.48) {TIM1 中心对齐 PWM};
+\node[part] at (.13,-3.12) {端电压与母线 ADC};
+\node[part] at (.13,-4.63) {同步注入电流 ADC};
+\node[part] at (.13,-6.05) {PWM 提交窗口};
+\node[sense,anchor=north west,text width=8.04cm,align=left] at (.09,-7.45) {\textbf{电流反馈}\quad 每相分流 $2~\mathrm{m}\Omega$，有效增益 15。运行时若 $\mathrm{CCR}_V<\mathrm{CCR}_U$，选 V/W，否则选 U/W。W 与所选相同在第一采样秩。对选中的相 $j$，\\[2pt]
+$i_j=-(N_j-N_{0,j})\,3.3/(4095\cdot0.002\cdot15)$。\\[2pt]
+$N_{0,j}$ 来自桥臂关闭时的 1024 帧均值。缺相电流取其余两相之和的负值，重构电流再送保护和控制。};
+\node[proc,anchor=north west,text width=8.04cm,align=left] at (9.18,-7.45) {\textbf{端电压与电流配对}\quad 每帧五次规则扫描，间隔 $13.32~\mu$s。第 $k$ 帧读第 $k-1$ 个端电压区间，把 $i_{k-1},i_k$ 插值到该区间的电压中心。窗中心距区间起点 $36.02~\mu$s。相邻两区间取均值，并用中心时刻的平均值 $t_v$ 送 HSO。\\[2pt]
+组内检查帧号、采样周期、有效窗口、母线和时标。延迟任务取最新发布的组。丢组或超龄会撤销该组电压有效标志。};
+\node[blk,anchor=north west,text width=8.04cm,align=left] at (18.27,-7.45) {\textbf{三个执行频率}\quad 默认 $170$ MHz 定时器、$\mathrm{ARR}=2830$，PWM 为 $30.035$ kHz。电流帧每两个载波一次，为 $15.018$ kHz。HSO 每两个电流帧一组，为 $7.509$ kHz。\\[2pt]
+SysTick 每 1 ms 释放中速任务。PendSV 先服务待处理观测，再运行到期的中速任务。快帧使用最近发布的控制计划快照。};
+\node[note,anchor=north west,text width=25.95cm] at (.15,-12.45) {\textbf{采样窗口也限制可用电压}\quad 正式配置给出的调制度上限为 0.95。采样时序求解后 $\mathrm{CCR}_{\max}=1967$，FOC 和调制器实际使用 $m=1967/2830\simeq0.6951$。例如 $V_{\rm dc}=24$ V 时，基波相电压矢量上限为 $\min(15,mV_{\rm dc}/\sqrt3)\simeq9.63$ V。图中频率与时刻均为源码推算的名义值。};
+\end{tikzpicture}
+\sheetend
+
+\sheet{端电压、电流与 HSO 观测器}{缺省配置。箭头从三相实测量出发，经阻抗补偿、磁链观测与质量判定，返回角度和机械转速。}{\src{phase_sampling.c} · \src{hso_observer.c} · \src{hso_module.c} · \src{observer_quality.c} · \src{motor_supervisor.c}}
+\begin{tikzpicture}[x=1cm,y=1cm]
+\node[sense,text width=5.2cm,align=center] (s) at (3.05,-1.6) {\textbf{端电压与相电流配对}\\用前后两次电流线性插值到各电压窗中心，按组平均后作 Clarke 变换\\$\bar{\boldsymbol u}_{\alpha\beta},\ \bar{\boldsymbol i}_{\alpha\beta},\ t_v$};
+\node[proc,text width=4.75cm,align=center] (pu) at (9.55,-1.6) {\textbf{残差修正与标幺化}\\$\boldsymbol u'=(\bar{\boldsymbol u}-\boldsymbol r)/U_b$\\$\boldsymbol i'=\bar{\boldsymbol i}/I_b$\\$\omega'=\omega_{\rm model}/\Omega_b$};
+\node[proc,text width=4.7cm,align=center] (imp) at (16.05,-1.6) {\textbf{阻抗补偿}\\\src{IMPEDCORR_run}\\输入 $\boldsymbol i',\boldsymbol u',\omega'$\\输出 $\hat{\boldsymbol e}_{\alpha\beta}$ 标幺值};
+\node[proc,text width=5.65cm,align=center] (hso) at (23.05,-1.6) {\textbf{磁链观测}\\\src{HSO_run}$(\hat{\boldsymbol e}_{\alpha\beta},0)$\\读出 \src{Angle_pu}、\src{SpeedLP_pu}\\与 \src{FluxAmpl_Wb}};
+\draw[edge] (s)--(pu);
+\draw[edge] (pu)--(imp);
+\draw[edge] (imp)--(hso);
+\node[gate,text width=5.55cm,align=center] (zero) at (3.05,-6.1) {\textbf{更新残差 $\boldsymbol r$}\\ALIGN 时累计 $\bar{\boldsymbol u}-R_s\bar{\boldsymbol i}$ 的均值。I/f 平台上，依次验证两个相邻电周期，再用 $20\,\mathrm{ms}$ 从原残差过渡到两周期均值。};
+\node[blk,text width=6.2cm,align=center] (model) at (13.35,-6.1) {\textbf{选择模型速度}\\I/f 加速与默认混合阶段取 $p\,\omega_{m,\mathrm{IF}}$。RUN 取上次接受的 $p\,\hat\omega_m$。\\$\Omega_b=2\pi \max(1000,\omega_{e,\max}/2\pi)$};
+\node[gate,text width=6.45cm,align=center] (q) at (23.05,-6.1) {\textbf{质量判定与单位还原}\\$\hat\theta_e=2\pi\,\mathrm{Angle}_{pu}$\\$\hat\omega_m=\Omega_b\,\mathrm{SpeedLP}_{pu}/p$\\检查采样、磁链幅值、转向与速度窗};
+\draw[edge] (s.south)--(zero.north);
+\draw[edge] (zero.east)--(6.72,-6.1) |- (8.45,-3.6) -| ([xshift=-0.75cm]pu.south);
+\draw[edge] (model.north) -- (13.35,-3.95) -| ([xshift=1.0cm]pu.south);
+\draw[edge] (hso.south)--(q.north);
+\draw[edge] (q.west)-- node[lab,above]{RUN} (model.east);
+\node[blk,text width=7.48cm,align=left] (cal) at (4.12,-10.25) {\textbf{两次校准的通过条件}\\对齐至少 50 个合格样本，残差两分量各 $\leq80\,\mathrm{mV}$（绝对值）。平台期每周期的同步基波幅值须落在 $[0.55,1.55]|\omega_{\rm model}|\psi_N$ 内，两分量均值各不超过 $80\,\mathrm{mV}$。相邻周期均值的向量差 $\leq8\,\mathrm{mV}$。};
+\node[blk,text width=7.45cm,align=left] (params) at (13.25,-10.25) {\textbf{库入口的边界与参数}\\$I_b=1.4 I_{\rm trip}$，$U_b=V_{\rm bus,max}$，标幺输入各分量绝对值须小于 1。阻抗补偿传入 $R_s,L_d,1/\tau_{\rm term}$ 及零采样延时因子。HSO 交越 $20\,\mathrm{Hz}$、下限 $1.5\,\mathrm{Hz}$，自适应滤波范围 $10$--$500\,\mathrm{Hz}$，速度低通 $25\,\mathrm{Hz}$。};
+\node[sense,text width=7.3cm,align=left] (pass) at (22.55,-10.25) {\textbf{有效估计送往监督器}\\$|\hat\psi-\psi_N|\le0.55\psi_N$，并要求转向正确，速度差 $\leq25+0.15|n_{\rm base}|$（rpm）。I/f 以强制速度为基准，RUN 以上次有效估计为基准。返回 $\hat\theta_e,\hat\omega_m,\hat\psi,t_v$ 及序号。失效时交给状态与故障策略。};
+\draw[ctl] (zero.south)--(zero.south |- cal.north);
+\draw[edge] (q.south)--(q.south |- pass.north);
+\node[note,text width=25.7cm,anchor=north west] at (0.3,-12.65) {ALIGN 只更新校准与就绪标志。进入 REVUP 后先以零角度置位，平台校准完成时再以换算到电压窗时刻的 I/f 角度置位一次。两个库函数的实现以静态库随包交付，图中保留实际调用接口。};
+\end{tikzpicture}
+\sheetend
+
+
+\sheet{可选速度控制器与斜坡前馈}{三条路径共用 RUN 的速度给定斜坡与后级电流保护。编译选项决定进入哪条路径，$r$ 表示斜坡给定，$y$ 表示机械速度反馈。}{\src{speed_controller.c} 44--79，\src{pid.c} 21--55，\src{sliding_speed.c} 26--71，\src{motor_run.c} 41--52，\src{ramp_feedforward.h} 6--9}
+\begin{tikzpicture}[x=1cm,y=1cm]
+\node[part] at (0.23,-0.28) {PID\quad $K_p=0.12,\ K_i=0.25,\ K_d=0,\ \tau_D=0$};
+\node[blk,text width=2.4cm] (pe) at (1.7,-1.62) {速度偏差\\$e=r-y$};
+\node[proc,text width=4.05cm] (ppi) at (7.25,-1.62) {离散 PI（含积分回退）\\$u_{\rm PI}=\operatorname{PI}(e)$};
+\node[circle,draw,thick,minimum size=8mm,inner sep=0pt] (ps) at (15.65,-1.62) {$\Sigma$};
+\node[gate,text width=5.55cm] (po) at (22.8,-1.62) {输出 $u=\operatorname{clip}(u_{\rm PI}+d,-A,A)$\\$A=\max(I_{\rm motor},I_{\rm brake,max})$};
+\draw[edge] (pe)--(ppi);\draw[edge] (ppi)--node[lab,above]{$u_{\rm PI}$}(ps);\draw[edge] (ps)--(po);
+\node[sense,text width=2.45cm] (py) at (1.7,-3.47) {反馈 $y,y_{-1}$};
+\node[proc,text width=8.0cm] (pd) at (9.4,-3.47) {$h=(y_{-1}-y)/T,\quad h_f^+=h_f+\dfrac{T}{\tau_D+T}(h-h_f)$};
+\draw[edge] (py)--(pd);\draw[edge] (pd.east)-|node[pos=.31,lab,above]{$d=K_d h_f^+$}(ps.south);
+\node[note,anchor=west,text width=8.3cm] at (17.45,-3.53) {首次置 $I=i_{q,\rm applied}^*-(K_p+K_iT)e$ 并复位微分。若总输出钳位，PI 按 $u-d$ 回退。下拍还跟踪已施加 $i_q^*$。};
+\draw[rulec] (0.25,-4.55)--(26.52,-4.55);
+\node[part] at (0.23,-5.03) {滑模\quad $S(x)=\operatorname{clip}(x,-1,1)$，$T=1$ ms};
+\node[blk,text width=2.45cm] (sy) at (1.7,-6.37) {速度 $y,y_{-1}$\\偏差 $e=r-y$};
+\node[proc,text width=6.75cm] (sa) at (8.65,-6.37) {加速度滤波与切换项\\$a^+=a+[(y-y_{-1})-Ta]/(0.012+T)$\\$u_s=0.95S[(e-0.012a^+)/40]$};
+\node[proc,text width=6.75cm] (sl) at (8.65,-8.72) {负载电流积分\\$\ell^+=0.35S[(\ell+3.2T S(e/40))/0.35]$};
+\node[proc,text width=4.85cm] (so) at (16.55,-7.62) {叠加并输出\\$u=u_s+\ell^++b^+$};
+\node[blk,text width=5.6cm] (sb) at (23.45,-7.62) {接管补偿 $b$\\首次加 $i_{q,\rm applied}^*-u$ 到 $b$，并输出 $i_{q,\rm applied}^*$。后续取\\$b^+=b\,0.020/(0.020+T)$。};
+\draw[edge] (sy)--(sa);\draw[edge] (sy.south)|-(sl.west);
+\draw[edge] (sa.east)-- ++(.52,0)|- ([yshift=3mm]so.west);
+\draw[edge] (sl.east)-- ++(.52,0)|- ([yshift=-3mm]so.west);
+\draw[edge] (sb)--(so);
+\node[note,anchor=west,text width=25.9cm] at (.28,-10.06) {下一拍若 $(u-i_{q,\rm applied}^*)(\ell^+-\ell)>0$，撤回上拍负载增量。接管补偿的绝对值小于 $10^{-4}$ A 时清零。};
+\draw[rulec] (0.25,-10.62)--(26.52,-10.62);
+\node[part] at (0.23,-11.1) {LADRC 的斜坡前馈\quad 须显式启用 \src{IF_HSO_RAMP_FF_TRIAL}，且已完成首次速度输出匹配};
+\node[blk,text width=3.65cm] (fr) at (2.4,-12.65) {斜坡给定增量\\$\Delta r=r-r_{-1}$};
+\node[proc,text width=5.35cm] (fw) at (9.25,-12.65) {加速度折算为电流\\$u_{\rm ff}=g\,\Delta r/(Tb_0)$};
+\node[gate,text width=5.15cm] (gain) at (16.5,-12.65) {RUN 已经过的时间调权\\$g=\operatorname{clip}(t_{\rm RUN}/0.010,0,1)$};
+\node[proc,text width=4.85cm] (fo) at (23.85,-12.65) {求和后送限流环节\\$i_q^*=u_{\rm LADRC}+u_{\rm ff}$};
+\draw[edge] (fr)--(fw);\draw[ctl] (gain)--(fw);
+\draw[edge] (fw.south)-- ++(0,-.62) -| (fo.south);
+\end{tikzpicture}
+\sheetend
+
+\sheet{可选旋转 HFI 的注入与解调}{选择角源 4 或 5 时的启动内环。$T_c$ 为实际电流采样周期，四个物理槽构成一个载波周期 $P=4T_c$。}{\src{start_hfi.c} · \src{hfi_carrier.c} · \src{hfi_d_axis.c} · \src{hfi_observer.c}}
+\begin{tikzpicture}[x=1cm,y=1cm]
+\node[proc,text width=4.65cm,align=center] (fo) at (3.0,-1.6) {\textbf{启动专用电流环}\\每四槽执行一次 FOC\\输入 $i_d^*,i_q^*,\bar{\boldsymbol i}_{abc}$\\电流 PI 设计带宽 $250\,\mathrm{Hz}$};
+\node[proc,text width=4.65cm,align=center] (hold) at (9.55,-1.6) {\textbf{保持基波电压四槽}\\槽 3 更新 $\boldsymbol v_0$\\$\theta_i=\theta-1.5T_c\hat\omega_e$\\$\theta_v=\theta+2.5T_c\hat\omega_e$};
+\node[blk,circle,minimum size=0.8cm,inner sep=0pt] (add) at (15.6,-1.6) {$+$};
+\node[proc,text width=6.8cm,align=center] (ac) at (22.3,-1.6) {\textbf{逐槽 SVPWM 与桥臂}\\将 $\boldsymbol v_0+\boldsymbol v_h[s]$ 换算为三相占空比，成功写入 CCR 后推进物理槽。};
+\draw[edge] (fo)--(hold);\draw[edge] (hold)--node[lab,above]{$\boldsymbol v_0$}(add);\draw[edge] (add)--(ac);
+\node[sense,text width=6.8cm,align=center] (iv) at (22.3,-5.75) {\textbf{四槽实测响应}\\记录各槽相电流和三相端电压采样窗。电流先作 Clarke。对各相电压的载波分量补偿采样窗平均、采样秩时差及模拟 RC，再作 Clarke。};
+\node[proc,text width=5.2cm,align=center] (vec) at (15.6,-5.75) {\textbf{四槽注入 $\boldsymbol v_h[s]$}\\$\frac{A}{\sqrt2}\{(1,-1),(1,1),$\\$(-1,1),(-1,-1)\}$\\按 $s=0,1,2,3$ 循环};
+\node[gate,text width=4.85cm,align=center] (agc) at (9.0,-5.75) {\textbf{注入幅值 $A$}\\初值 $0.8\,\mathrm V$。纹波大于 $0.15\,\mathrm A$ 时按幅值误差调整，启动极性试验期间保持。};
+\node[sense,text width=4.65cm,align=center] (mean) at (3.0,-5.75) {\textbf{四点电流平均}\\$\bar{\boldsymbol i}_{abc}=\frac14\sum_{s=0}^{3}\boldsymbol i_{abc,s}$\\与跟踪角共同反馈到启动专用电流环。};
+\draw[edge] (ac.south)--(iv.north);
+\draw[edge] (agc.east)--(vec.west);\draw[edge] (vec.north)--(add.south);
+\draw[edge] (mean.north)--(fo.south);
+\draw[edge,preaction={draw=white,line width=3.8pt,-}] ([xshift=-2.4cm]iv.north)--++(0,0.46) -| ([xshift=1.4cm]mean.north);
+\node[proc,text width=7.25cm,align=left] (track) at (4.0,-10.35) {\textbf{凸极响应与跟踪角}\\$D=|F_+|^2-|F_-|^2$，$H=I_+F_+^*-I_-F_-^*$。\\$C=(F_+I_--F_-I_+)H/|H|^2$。有效窗给出复对比量 $C$ 与平均逆电感 $\omega_h|H|/D$，供轴向搜索、判极和角度跟踪。};
+\node[proc,text width=7.15cm,align=left] (resp) at (13.2,-10.35) {\textbf{补偿电阻压降与强度判定}\\$F_+=-j(V_+-R_sI_+)$，$F_-=j(V_--R_sI_-)$。要求 $D\geq0.003$ 且 $D\geq0.18(|F_+|^2+|F_-|^2)$，并要求 $|H|^2\geq10^{-8}$。纹波 $I_h=\sqrt{|I_+|^2+|I_-|^2}$。};
+\node[proc,text width=7.35cm,align=left] (dem) at (22.35,-10.35) {\textbf{四点同步解调与正负序分离}\\对 $x=\alpha,\beta$，$X=[(x_0-x_2)+j(x_3-x_1)]/2$。对电流、电压分别求 $X_+=(X_\alpha+jX_\beta)/2$，$X_-=(X_\alpha-jX_\beta)^*/2$。$\omega_h=\pi/(2T_c)$。};
+\draw[edge] (iv.south)--(dem.north);
+\draw[edge] (dem.west)--(resp.east);\draw[edge] (resp.west)--(track.east);
+\draw[edge] ([xshift=-0.55cm]resp.north)--++(0,0.55) -| (agc.south);
+\draw[edge] ([xshift=-2.6cm]track.north)--++(0,0.48) -| (0.12,-2.0) |- (fo.west);
+\node[note,text width=25.7cm,anchor=north west] at (0.3,-12.65) {幅值更新式为 $A\gets\mathrm{clip}\bigl(A+0.018(1.15-I_h),\,0.30,\,1.60\bigr)\,\mathrm V$（以 A、V 为数值单位）。上图的四槽保持和独立电流 PI 用于启动。角源 5 的公共 RUN 电流环每帧更新，四槽解调继续运行。};
+\end{tikzpicture}
+\sheetend
+
+
+\sheet{可选旋转 HFI 的判极、跟踪与交接}{角源 4 需 \src{ROTATING_HFI=1}，角源 5 另需 \src{CONTINUOUS_HFI=1}。两者共用轴向搜索、判极及偏置建立过程。}{\src{start_hfi.c} · \src{hfi_bias_probe.c} · \src{hfi_carrier.c} · \src{hfi_flux_handoff.c} · \src{hfi_observer.c}}
+\begin{tikzpicture}[x=1cm,y=1cm]
+\node[sense,text width=5.15cm,align=center] (scan) at (3.0,-1.65) {\textbf{搜索无极性轴向}\\$24\times16$ 个四槽窗，累计 $C$。\\$\theta_0=\tfrac12\arg(\sum C)$。有效窗至少一半，且平均对比度 $\geq0.025$。};
+\node[gate,text width=5.5cm,align=center] (pole) at (9.65,-1.65) {\textbf{正负偏置判极}\\$i_d^*$ 按 $+,-,-,+$ 施加 $1.5\,\mathrm A$。每段 24 个中性窗、64 个激励窗，末尾再加 24 个中性窗。校准评分 $<0$ 时换极 $\pi$。};
+\node[proc,text width=4.5cm,align=center] (bias) at (16.05,-1.65) {\textbf{建立 $d$ 轴偏置}\\标准启动 $i_d^*=3\,\mathrm A$，保持 $40\,\mathrm{ms}$。取后半段有效对比量均值 $\bar C$。须有样本且 $|\bar C|^2\geq0.0004$，再确定偏置角 $\delta$。};
+\node[proc,text width=5.6cm,align=center] (tr) at (23.0,-1.65) {\textbf{跟踪转子}\\每 $P=4T_c$ 更新 $\hat\theta,\hat\omega$，其余三槽按 $\hat\omega$ 推进相位。在当前样本时刻输出 $\theta=\hat\theta+1.5T_c\hat\omega$。};
+\draw[edge] (scan)--(pole);\draw[edge] (pole)--(bias);\draw[edge] (bias)--(tr);
+\node[blk,text width=10.5cm,align=left] (formula) at (5.8,-5.75) {\textbf{每个有效窗的相位跟踪}\\$\theta^-=\hat\theta+P\hat\omega$，$C^-=C_f e^{j2P\hat\omega}$，$C_f\gets C^-+\frac{P}{0.004+P}(C-C^-)$。令 $r=C_f e^{-j2(\theta^-+\delta)}$。若 $|\Re r|\geq0.020$，取 $\epsilon=\frac12\arctan(\Im r/\Re r)$，$\hat\omega\gets\hat\omega+P B^2\epsilon$，$\hat\theta\gets\mathrm{wrap}(\theta^-+\sqrt2\,PB\epsilon)$，$B=100\,\mathrm{rad/s}$。样本无效或轴向信号不足则仅预测角度。};
+\node[gate,text width=13.05cm,align=left] (which) at (19.52,-5.75) {\textbf{角源 4 的运动证据与转矩爬升}\\轴向扫描阶段已给 HSO 校零。进入换相后，角度合格、顺指令方向转速 $\geq20\,\mathrm{rpm}$ 且 $8\,\mathrm{ms}$ 内出现 $e_{q,\parallel}\geq0.060\,\mathrm V$、$e_{q,\parallel}>|e_d|$，锁存 HSO 运动观测使能。角度合格而“运动证据且转速 $\geq90\,\mathrm{rpm}$”未满足时，$|i_q^*|$ 以 $10\,\mathrm{A/s}$ 增至 $3\,\mathrm A$。};
+\draw[ctl] (tr.south)--(tr.south |- which.north);
+\node[proc,text width=12.25cm,align=left] (mode4) at (6.6,-10.48) {\textbf{角源 4 \quad HFI 启动 $\to$ HSO 运行，可用电流或速度命令}\\运动观测启用后，每两槽送入四个有效端电压窗及对应电流均值。首次转矩样本以 HFI 角播种。独立校核 $E=\bigl\|\mathrm{LP}_{2.5\,\mathrm{ms}}(\bar{\boldsymbol u}-R_s\bar{\boldsymbol i}-L_d\Delta\bar{\boldsymbol i}/\Delta t)\bigr\|$。连续 20 个无缺窗样本须同时满足 $E\geq0.030\,\mathrm V$、相位一致度 $>0.75$、$0.50|\hat\omega_e|\psi_N<E<1.80|\hat\omega_e|\psi_N$、$0.50\psi_N<\hat\psi<1.60\psi_N$、$|\hat n|\geq90\,\mathrm{rpm}$。估计年龄 $<2\,\mathrm{ms}$ 且方向一致时，匹配基波电压和电流给定，关闭载波。};
+\node[proc,text width=11.7cm,align=left] (mode5) at (20.1,-10.48) {\textbf{角源 5 \quad HFI 启动 $\to$ HFI 运行，仅接受电流命令}\\连续 8 个合格窗、估计年龄 $<2\,\mathrm{ms}$ 可交接，保留载波。跟踪速度用于角度外推。RUN 中 $|\hat n|>100\,\mathrm{rpm}$ 触发滑行停机。每帧将最新四点平均电流送入公共 FOC，电流角对准 $t_i-1.5T_c$，电压角对准下次锁存。先设 $i_d^*\geq3\,\mathrm A$、$|i_q^*|\leq1\,\mathrm A$，再执行公共电流保护。基波预留 $A$ 伏裕量，叠加载波并写 CCR。提交成功后更新解调器，槽 3 更新跟踪。};
+\draw[edge] ([xshift=-2.5cm]which.south)--++(0,-0.48) -| (mode4.north);
+\draw[edge] (tr.east)--(26.58,-1.65) |- (mode5.east);
+\node[note,text width=25.8cm,anchor=north west] at (0.25,-13.10) {$e_{q,\parallel}$ 为按指令方向取符号的 $q$ 轴反电势。搜索或判极资格不足总共可重试一次，偏置建立失败直接报错。两种角源从换相起计时，达到 $0.75\,\mathrm s$ 超时。角源 4 满幅等待 $0.22\,\mathrm s$ 有独立超时检查。获得新鲜 HSO 估计后，每四槽用系数 $0.12$ 修正相位预测误差与速度差。};
+\end{tikzpicture}
+\sheetend
+
+\sheet{可选台架请求与专用外环}{仅在旋转 HFI 构建中。一次性试验请求、CAN 角源和电机运行模式是三个独立的选择量。}{\src{rotating_hfi_trial.c}、\src{bench_hooks.c}、\src{start_hfi.c}、\src{hfi_startup.c}、\src{pid.c}、\src{hfi_trial_config.h}}
+\begin{tikzpicture}[x=1cm,y=1cm]
+\node[blk,text width=4.7cm,minimum height=1.65cm] (req) at (2.7,-0.98) {\textbf{一次性试验请求}\\IDLE、桥关断，连续 3 个\\静止电压窗通过};
+\node[proc,text width=5.0cm,minimum height=1.65cm] (select) at (9.05,-0.98) {\textbf{生成命令与试验标志}\\均请求角源 4。按请求号选择\\标准启动、外部参考或脉冲};
+\node[blk,text width=9.6cm,minimum height=1.65cm] (can) at (20.2,-0.98) {\textbf{常规 CAN 的 HFI 入口}\quad 显式选择角源 4 或 5\\使用前页所示标准启动及公共 RUN。角源 5 还须编译连续 HFI，台架请求不会选择它。};
+\draw[edge] (req.east)--(select.west);
+\node[proc,text width=7.8cm,minimum height=2.24cm] (standard) at (4.2,-4.35) {\textbf{请求 1--9、14\quad 标准 HFI 启动}\\专用 PI、载波、HSO 资格与公共 RUN 交接均按角源 4 执行。试验停止条件可早于交接。};
+\node[gate,text width=7.25cm,minimum height=2.24cm] (ext) at (13.25,-4.35) {\textbf{请求 10--13\quad 外部电流参考}\\判极后进入换相。每 1 ms 读取 HFI 跟踪角、速度与窗计数，按编号更新 $i^*_{dq}$。留在启动专用 PI。};
+\node[blk,text width=7.35cm,minimum height=2.24cm] (pulse) at (22.6,-4.35) {\textbf{请求 100--163\quad 独立旋转场脉冲}\\$\theta_0=(k-100)\pi/32$，每帧以 $146.608$ rad/s 推进电角度。$i_d^*=2.5$ A，无探测载波，无轴向解调。95 ms 时限。};
+\draw[ctl] (select.south)--(9.05,-2.47) -| (standard.north);
+\draw[ctl] (9.05,-2.47)--(13.25,-2.47)--(ext.north);
+\draw[ctl] (13.25,-2.47)--(22.6,-2.47)--(pulse.north);
+\node[sense,text width=7.8cm,minimum height=3.00cm,align=left] (pos) at (4.2,-8.22) {\textbf{10\quad 局部位置保持}\\
+$e_\theta=-\mathrm{arc}(\hat\theta_e-\theta_{e,0})/14$。测量微分 PID 以机械弧度为单位，$K_p=28$, $K_i=34$, $K_d=0.12$。微分滞后 18 ms，$i_q^*$ 限于 $\pm1.6$ A。$i_d^*=0$。};
+\node[sense,text width=7.25cm,minimum height=3.00cm,align=left] (speed) at (13.25,-8.22) {\textbf{11、12\quad HFI 速度反馈}\\
+11 给定 20 rpm，$i_d^*=0$，起动 $i_q^*=0.25$ A。12 给定 150 rpm，$i_d^*=3$ A，起动 $i_q^*=1$ A。换相满 60 ms 后用给定速度及 $\hat\omega_e/14$、实测 $i_q$ 计算外环。};
+\node[sense,text width=7.35cm,minimum height=3.00cm,align=left] (adapt) at (22.6,-8.22) {\textbf{13\quad 带载自适应起动}\\
+给定 150 rpm、$i_d^*=3$ A。角度合格且尚未确认运动时，$i_q^*$ 从零以 $10$ A/s 增大，上限 12 A。达到运动判据连续 18 ms 后接通速度环。满 1.5 s 或在上限停留 150 ms 则报错。};
+\draw[ctl] (ext.south)--(13.25,-6.12) -| (pos.north);
+\draw[ctl] (13.25,-6.12)--(speed.north);
+\draw[ctl] (13.25,-6.12)--(22.6,-6.12)--(adapt.north);
+\node[note,anchor=north west,text width=12.65cm] at (.08,-10.48) {\textbf{1--9 的命令与退出}\\
+1 用极小非零 $i_q$ 请求触发启动，判极完成且试验年龄 $>30$ ms 即停。2、3 给 $+1,-1$ A，4、5 在此基础上各给 $i_d^*=3$ A。7、8、9 分别给 $+2,+4,+6$ A。6 先给 50 rpm，在 1.45 s 后按每 150 ms 一档向 20 rpm 递减，每档 5 rpm。上述是提交的命令值，角源 4 交接前仍由启动器生成电流参考。};
+\node[note,anchor=north west,text width=12.7cm] at (13.7,-10.48) {\textbf{14 的共用 RUN 与外部参考的反馈}\\
+14 交给 HSO 后在 $\pm200$ rpm 间切换。斜坡参考距目标 $<1$ rpm、估速距目标 $\le12$ rpm，持续 300 ms 即反向。RUN 最长 30 s，超过 350 rpm 请求滑行停机。11--13 的默认速度控制器为 LADRC（带宽 15 Hz，ESO 5 Hz）。参考限幅后回写。13 的运动判据为同向 $\ge20$ rpm、最近 8 ms 有合格反电势窗（带方向的 $e_q\ge60$ mV 且大于 $|e_d|$）。};
+\end{tikzpicture}
+\sheetend
+\end{document}

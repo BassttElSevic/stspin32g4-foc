@@ -1,0 +1,32 @@
+# Local copy of the imported archive
+/V3_TEMP.zip
+
+# Firmware build directories and compiler outputs
+/V3_TEMP/build-v3*/
+build/
+*.o
+*.d
+*.elf
+*.hex
+*.bin
+*.map
+*.lst
+*.su
+*.cyclo
+# The .a files in ThirdParty/hso_vendor are link inputs.
+
+# LaTeX intermediate files for the control diagrams
+/控制框图/*.aux
+/控制框图/*.log
+/控制框图/*.out
+/控制框图/*.toc
+/控制框图/*.fls
+/控制框图/*.fdb_latexmk
+/控制框图/*.synctex.gz
+/控制框图/*.xdv
+
+# Local OS and editor state
+Thumbs.db
+.DS_Store
+*.swp
+.metadata/
