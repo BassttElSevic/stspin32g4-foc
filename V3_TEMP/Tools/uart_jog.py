@@ -115,6 +115,42 @@ def adc_snapshot(port):
     raise RuntimeError("No ADC1 reply. Use COMMISSION_ADC or CURRENT_SWEEP firmware.")
 
 
+def centered_fault_snapshot(port, expected_sequence=None):
+    """Read the optional CUR1 record after a sweep fault, including five separate ADC apertures."""
+    layout = struct.Struct("<4sIBB5H5f3f")
+    buffer = bytearray()
+    invalid = False
+    for _ in range(2):
+        command(port, "CUR")
+        deadline = time.monotonic() + .08
+        while time.monotonic() < deadline:
+            buffer.extend(port.read(port.in_waiting))
+            start = buffer.find(b"CUR1")
+            if start >= 0 and len(buffer)-start >= layout.size:
+                _, seq, flags, calibrated, *data = layout.unpack_from(buffer, start)
+                if (expected_sequence is not None and seq != expected_sequence
+                        or not flags & 0x40 or calibrated not in (0, 1)
+                        or not all(map(math.isfinite, data[5:]))):
+                    invalid = True
+                    del buffer[:start+1]
+                    continue
+                samples = {}
+                usable = calibrated and flags & 0x1e == 0x1e
+                for i, (name, phase) in enumerate(zip(
+                        ("early_u", "early_w", "center_v", "center_w", "late_u"), (0, 2, 1, 2, 0))):
+                    raw, zero, gain = data[i], data[5+i], data[10+phase]
+                    amps = (raw-zero)*gain if usable else None
+                    samples[name] = dict(raw=raw, zero=zero, amps_per_count=gain, current_a=amps)
+                print(f"CUR1 fault frame {seq}: " + ", ".join(
+                    f"{name}={s['raw']} counts" + (f" ({s['current_a']:+.4f} A)" if s['current_a'] is not None else "")
+                    for name, s in samples.items()))
+                return dict(sequence=seq, flags=flags, calibrated=bool(calibrated), samples=samples)
+            time.sleep(.002)
+    if invalid:
+        print("CUR1 rejected: no valid centered-current record matched the fault frame.")
+    return None  # Older firmware has no CUR command.
+
+
 def adc_report(port, phase_mask=0x0e):
     initial = adc_snapshot(port)
     time.sleep(0.12)
@@ -139,6 +175,8 @@ def adc_report(port, phase_mask=0x0e):
           f"sampling_advanced={fresh} (delta={delta})")
     if not off:
         raise RuntimeError("Commissioning firmware did not confirm the bridge is off")
+    if fault and samples[1][0] & 0x40:
+        centered_fault_snapshot(port, samples[1][1][0])
     required = phase_mask | 0x11
     if not fresh or flags & required != required:
         raise RuntimeError("No fresh, complete current aperture confirmed")

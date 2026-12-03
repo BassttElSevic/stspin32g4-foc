@@ -3,6 +3,7 @@
 import argparse
 import cmath
 import csv
+import json
 import math
 import statistics
 import struct
@@ -14,7 +15,7 @@ from typing import NamedTuple
 
 from bench_link import add_link_arguments, open_bench_link
 from current_sweep import query, report, sweep
-from uart_jog import command
+from uart_jog import centered_fault_snapshot, command
 
 
 class Profile(NamedTuple):
@@ -119,7 +120,7 @@ def read_profile(port, buffer):
     return Profile(*request(port, buffer, "CAP", b"MBH1", PROFILE_FRAME, valid))
 
 
-def read_results(port, buffer, profile):
+def read_results(port, buffer, profile, csv_path=None):
     state = query(port, buffer)
     success = state.sweep == 2 and state.app == 2 and not state.fault
     aborted = state.sweep == 3
@@ -132,6 +133,13 @@ def read_results(port, buffer, profile):
     completed = total if success else round(state.progress*total)
     if aborted:
         print(f"Aborted run: {completed}/{total} stages finished before the abort")
+        if state.fault and csv_path is not None:
+            centered = centered_fault_snapshot(port)
+            if centered is not None:
+                path = csv_path.with_name(f"{csv_path.stem}_fault.json")
+                with path.open("x", encoding="utf-8") as out:
+                    json.dump(dict(status=state._asdict(), centered_current_fault=centered), out, indent=2)
+                print(f"Centered-current fault record: {path.resolve()}")
     if not completed:
         raise RuntimeError("No completed bench stage is available to export")
 
@@ -306,7 +314,8 @@ def options():
         parser.error("--csv requires --run or --read-bins")
     if args.run or args.read_bins:
         args.csv = args.csv or Path(datetime.now().strftime("m3508_bench_%Y%m%d_%H%M%S_%f.csv"))
-        if args.csv.exists() or dc_path(args.csv).exists() or not args.csv.parent.is_dir():
+        fault_path = args.csv.with_name(f"{args.csv.stem}_fault.json")
+        if args.csv.exists() or dc_path(args.csv).exists() or fault_path.exists() or not args.csv.parent.is_dir():
             parser.error("choose a new CSV filename in an existing directory for an AC/DC pair")
     return args
 
@@ -332,7 +341,7 @@ def main():
                 run_error = error
         if args.run or args.read_bins:
             try:
-                pairs, plateaus = read_results(link, buffer, profile)
+                pairs, plateaus = read_results(link, buffer, profile, args.csv)
             except (RuntimeError, OSError) as error:
                 if run_error is None:
                     raise

@@ -14,7 +14,13 @@ static volatile uint32_t last_frame;
 static uint32_t sequence,last_control_epoch;
 static bool have_control_epoch;
 static volatile uint16_t vbus_sample;
-#if BOARD_SELECT_CURRENT_PAIR
+#ifdef SWEEP_CENTERED_CURRENT
+static uint32_t centered_jsqr1,centered_jsqr2;
+bool Adc_CenteredSequenceReady(void)
+{
+ return !((ADC1->ISR|ADC2->ISR)&(ADC_ISR_JEOS|ADC_ISR_JQOVF));
+}
+#elif BOARD_SELECT_CURRENT_PAIR
 static uint32_t current_jsqr[2];
 static volatile bool current_pair_vw;
 
@@ -457,7 +463,16 @@ __attribute__((optimize("Os"),noinline)) PlatformStatus_t Adc_Start(void){
  CLEAR_BIT(DMA1_Channel3->CCR,DMA_CCR_EN);
  DMA1_Channel3->CMAR=(uint32_t)(uintptr_t)terminal_compares;
  DMA1_Channel3->CPAR=(uint32_t)(uintptr_t)&TIM3->CCR1;
-#if BOARD_SELECT_CURRENT_PAIR
+#ifdef SWEEP_CENTERED_CURRENT
+ const uint32_t trigger=ADC1->JSQR&(ADC_JSQR_JEXTSEL|ADC_JSQR_JEXTEN);
+ centered_jsqr1=trigger|BOARD_CENTERED_ADC1_RANKS;
+ centered_jsqr2=trigger|BOARD_CENTERED_ADC2_RANKS;
+ if (!(ADC1->CFGR&ADC_CFGR_JQDIS) || !(ADC2->CFGR&ADC_CFGR_JQDIS) ||
+     ADC1->JSQR!=centered_jsqr1 || ADC2->JSQR!=centered_jsqr2) {
+  Adc_Stop();
+  return PLATFORM_IO_ERROR;
+ }
+#elif BOARD_SELECT_CURRENT_PAIR
  /* Capture the solved trigger with conversions stopped. JQM=0 keeps the
   * last context for successive PWM epochs that select the same pair. */
  const uint32_t common=ADC2->JSQR&~(ADC_JSQR_JSQ1|ADC_JSQR_JSQ2);
@@ -525,6 +540,12 @@ void Adc_OnInterrupt(void){
  /* ADC2 is the longer sequence. Require a fresh ADC1 JEOS every frame. */
 #if defined(CURRENT_SWEEP_UV_PAIR)
  f.raw[1]=(uint16_t)ADC1->JDR1;f.raw[2]=(uint16_t)ADC2->JDR1;
+#elif defined(SWEEP_CENTERED_CURRENT)
+ f.current_pair_vw=true;
+ f.raw[1]=(uint16_t)ADC2->JDR1;
+ f.raw[2]=(uint16_t)ADC2->JDR2;
+ f.late_u_counts=(uint16_t)ADC2->JDR3;
+ f.early_w_counts=(uint16_t)ADC1->JDR1;
 #elif BOARD_SELECT_CURRENT_PAIR
  f.current_pair_vw=current_pair_vw;
  const uint16_t first=(uint16_t)ADC2->JDR1,second=(uint16_t)ADC2->JDR2;
@@ -548,13 +569,17 @@ void Adc_OnInterrupt(void){
 #endif
 #if defined(CURRENT_SWEEP_UV_PAIR)
  f.raw[3]=0; /* No raw W sample in this two-shunt profile. */
+#elif defined(SWEEP_CENTERED_CURRENT)
+ f.raw[3]=(uint16_t)ADC1->JDR2;
 #elif defined(SHUNT_PROBE_PHASE)
  f.raw[3]=(uint16_t)ADC1->JDR3;
 #else
  f.raw[3]=(uint16_t)ADC1->JDR1;
 #endif
  bool complete=(s1&ADC_ISR_JEOS) && !((s1|s2)&ADC_ISR_JQOVF);
-#if BOARD_SELECT_CURRENT_PAIR
+#ifdef SWEEP_CENTERED_CURRENT
+ complete=complete && ADC1->JSQR==centered_jsqr1 && ADC2->JSQR==centered_jsqr2;
+#elif BOARD_SELECT_CURRENT_PAIR
  complete=complete && ADC2->JSQR==current_jsqr[f.current_pair_vw];
 #endif
  if(complete)f.valid_rank_mask=ADC_PHASE_RANK_MASK;

@@ -9,13 +9,20 @@ enum {ADC_VBUS_RANK_MASK=1u,
       ADC_PHASE_RANK_MASK=14u
 #endif
 };
-#if BOARD_SELECT_CURRENT_PAIR
+#ifdef SWEEP_CENTERED_CURRENT
+bool Adc_CenteredSequenceReady(void);
+#elif BOARD_SELECT_CURRENT_PAIR
 /* TIM1 epoch handler before the injected trigger. True selects V/W. */
 bool Adc_SelectCurrentPair(bool prefer_v);
 #endif
 typedef struct {
  /* Logical order: bus, U, V, W regardless of physical injection rank order. */
  uint16_t raw[4];
+#ifdef SWEEP_CENTERED_CURRENT
+ /* raw[1]=early U (ADC2 rank 1), raw[2]=middle V, raw[3]=middle W.
+  * Retain every physical sample for rail and overcurrent checks. */
+ uint16_t early_w_counts,late_u_counts;
+#endif
 #ifdef SHUNT_PROBE_PHASE
  uint16_t early_selected,early_w,active_ccr[3];
 #endif

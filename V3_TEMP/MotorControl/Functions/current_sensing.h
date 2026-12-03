@@ -46,6 +46,10 @@ typedef struct {
     uint32_t calibration_target;
     uint32_t last_calibration_sequence;
     bool calibrated;
+#ifdef SWEEP_CENTERED_CURRENT
+    uint32_t centered_count,early_w_sum,late_u_sum;
+    float early_w_zero,late_u_zero;
+#endif
 } CurrentSensing_t;
 
 static inline bool CurrentSensing_IsCalibrated(const CurrentSensing_t *s){return s->calibrated;}
@@ -65,6 +69,16 @@ CurrentStatus_t CurrentSensing_Update(const CurrentSensing_t *sense,
  * The omitted channel is indexed in raw ADC order and is not read. */
 CurrentStatus_t CurrentSensing_UpdatePair(const CurrentSensing_t *sense,
     const CurrentADCData_t *raw, unsigned omitted_channel, PhaseCurrent_t *current);
+
+#ifdef SWEEP_CENTERED_CURRENT
+/* Native order: early U, center V, center W. Each extra aperture gets its
+ * own bridge-off offset even though it shares a shunt with another rank. */
+CurrentStatus_t CurrentSensing_AccumulateCenteredCalibration(CurrentSensing_t *sense,
+    const CurrentADCData_t *raw, uint16_t early_w, uint16_t late_u, bool *finished);
+CurrentStatus_t CurrentSensing_UpdateCentered(const CurrentSensing_t *sense,
+    const CurrentADCData_t *raw, uint16_t early_w, uint16_t late_u, float trip_a,
+    PhaseCurrent_t *current);
+#endif
 
 /* U and W must describe the same instant. Call only after raw checks. */
 static inline PhaseCurrent_t CurrentSensing_ReconstructV(PhaseCurrent_t current)

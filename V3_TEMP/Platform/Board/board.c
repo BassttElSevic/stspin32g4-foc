@@ -238,8 +238,20 @@ PlatformStatus_t Board_Configure(const BoardTiming_t *settings){
   edge=ADC_EXTERNALTRIGINJECCONV_EDGE_RISING;
  }
  const uint32_t injected_source=ADC_JSQR_JEXTSEL|ADC_JSQR_JEXTEN;
+#ifdef SWEEP_CENTERED_CURRENT
+ /* Static contexts with the injected queues disabled. Program both before
+  * either converter is enabled, including the trigger in the same write. */
+ SET_BIT(ADC1->CFGR,ADC_CFGR_JQDIS);
+ SET_BIT(ADC2->CFGR,ADC_CFGR_JQDIS);
+ ADC1->JSQR=trigger|edge|BOARD_CENTERED_ADC1_RANKS;
+ ADC2->JSQR=trigger|edge|BOARD_CENTERED_ADC2_RANKS;
+ if (!(ADC1->CFGR&ADC_CFGR_JQDIS) || !(ADC2->CFGR&ADC_CFGR_JQDIS) ||
+     ADC1->JSQR!=(trigger|edge|BOARD_CENTERED_ADC1_RANKS) ||
+     ADC2->JSQR!=(trigger|edge|BOARD_CENTERED_ADC2_RANKS)) return PLATFORM_IO_ERROR;
+#else
  MODIFY_REG(ADC1->JSQR,injected_source,trigger|edge);
  MODIFY_REG(ADC2->JSQR,injected_source,trigger|edge);
+#endif
 #ifdef CURRENT_SWEEP_UV_PAIR
  /* Sample U (OPAMP3/ADC1_IN12) and V (OPAMP2/ADC2_IN16) on the same
   * trigger. ADC2's second rank keeps its JEOS IRQ later than ADC1. */
@@ -302,6 +314,12 @@ PlatformStatus_t Board_Configure(const BoardTiming_t *settings){
 #endif
  MODIFY_REG(ADC2->SMPR2,ADC_SMPR2_SMP16|ADC_SMPR2_SMP18,
    ((uint32_t)a<<ADC_SMPR2_SMP16_Pos)|((uint32_t)a<<ADC_SMPR2_SMP18_Pos));
+#ifdef SWEEP_CENTERED_CURRENT
+ if ((ADC1->SMPR2&ADC_SMPR2_SMP13)!=((uint32_t)a<<ADC_SMPR2_SMP13_Pos) ||
+     (ADC2->SMPR2&(ADC_SMPR2_SMP16|ADC_SMPR2_SMP18))!=
+       (((uint32_t)a<<ADC_SMPR2_SMP16_Pos)|((uint32_t)a<<ADC_SMPR2_SMP18_Pos)))
+  return PLATFORM_IO_ERROR;
+#endif
  /* CubeMX owns the channel layout. Apply the solved injection settings
   * before enabling the ADCs and keep the regular DMA data on its original scale. */
  const uint32_t oversampling_mask=ADC_CFGR2_JOVSE|ADC_CFGR2_ROVSE|ADC_CFGR2_OVSR|ADC_CFGR2_OVSS;

@@ -228,7 +228,7 @@ def evaluate(run):
 
 
 def adc_state(port):
-    from uart_jog import adc_snapshot
+    from uart_jog import adc_snapshot, centered_fault_snapshot
     app, fault, detail, off, _, calibrated, target, latest_v, records = adc_snapshot(port)
     result = dict(app=app, fault=fault, detail=detail, bridge_off=off,
                   calibrated=calibrated, target=target, latest_bus_v=latest_v)
@@ -238,6 +238,10 @@ def adc_state(port):
     if fault and "fault_frame" in result:
         print(f"At fault: VM {result['fault_frame']['vm']} counts; "
               f"latest VM {result['latest']['vm']} counts, {latest_v:.3f} V; bridge off={off}")
+        if off:
+            centered = centered_fault_snapshot(port, result["fault_frame"]["sequence"])
+            if centered is not None:
+                result["centered_current_fault"] = centered
     return result
 
 

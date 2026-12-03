@@ -19,7 +19,9 @@ void Pwm_OnCarrierUpdate(void)
     }
     if(!Pwm_AdvanceBridge(epoch.sequence))return;
     bool ready=true;
-#if BOARD_SELECT_CURRENT_PAIR
+#ifdef SWEEP_CENTERED_CURRENT
+    ready=Adc_CenteredSequenceReady();
+#elif BOARD_SELECT_CURRENT_PAIR
     ready=Adc_SelectCurrentPair(Pwm_PreferVW());
 #endif
     if(!CarrierClock_ArmCurrent(ready)){Pwm_Disable();Board_EmergencyDisable();return;}

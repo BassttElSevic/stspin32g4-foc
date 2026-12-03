@@ -150,6 +150,32 @@ _Static_assert(sizeof(CommissionSample)==12,"ADC1 sample layout");
 static CommissionSample first_sample,fault_sample,latest_sample;
 static uint8_t first_flags,fault_flags,latest_flags;
 static float latest_bus_v;
+#ifdef SWEEP_CENTERED_CURRENT
+/* Published once by control_frame, after protection has already disabled PWM.
+ * Rank order: early U/W, center V/W, late U. Gains are in U/V/W order. */
+typedef struct {
+    char tag[4];
+    uint32_t sequence;
+    uint8_t flags,calibrated;
+    uint16_t raw[5];
+    float zero[5],amps_per_count[3];
+} CenteredFaultSample;
+_Static_assert(sizeof(CenteredFaultSample)==52 && offsetof(CenteredFaultSample,zero)==20,
+               "CUR1 sample layout");
+static CenteredFaultSample centered_fault;
+
+static void capture_centered_fault(const AdcFrame_t *frame)
+{
+    const CurrentSensing_t *s=&motor.current_sensing;
+    const float *zero=s->config.zero_offset_counts;
+    centered_fault=(CenteredFaultSample){
+        .tag={'C','U','R','1'},.sequence=frame->frame_seq,
+        .flags=fault_flags,.calibrated=s->calibrated,
+        .raw={frame->raw[1],frame->early_w_counts,frame->raw[2],frame->raw[3],frame->late_u_counts},
+        .zero={zero[0],s->early_w_zero,zero[1],zero[2],s->late_u_zero},
+        .amps_per_count={s->amps_per_count[0],s->amps_per_count[1],s->amps_per_count[2]}};
+}
+#endif
 #ifdef COMMISSION_ADC
 static uint16_t w_pads[4];
 static bool w_pads_valid;
@@ -362,20 +388,34 @@ static void sweep_frame(const CurrentADCData_t *raw,const AdcFrame_t *frame)
 {
     PhaseCurrent_t current;
     CurrentStatus_t status;
+#ifdef SWEEP_CENTERED_CURRENT
+    float trip=motor.current_sensing.config.phase_trip_a;
+    if (sweep_stage==SWEEP_RUNNING) trip=fminf(trip,1.5f);
+    status=CurrentSensing_UpdateCentered(&motor.current_sensing,raw,frame->early_w_counts,
+                                         frame->late_u_counts,trip,&current);
+    if (status==CURRENT_OVER_LIMIT) {
+        diagnostic.current_valid=false;
+        App_LatchFault(APP_FAULT_CONTROL,MC_CURRENT_LIMIT);
+        return;
+    }
+#else
 #if BOARD_SELECT_CURRENT_PAIR
     if (Pwm_OutputsReady())
         status=CurrentSensing_UpdatePair(&motor.current_sensing,raw,frame->current_pair_vw?0u:1u,&current);
     else
 #endif
         status=CurrentSensing_Update(&motor.current_sensing,raw,&current);
+#endif
     diagnostic.current_valid=status==CURRENT_OK;
     if (status!=CURRENT_OK) { App_LatchFault(APP_FAULT_ADC,status);return; }
     diagnostic.current_a=current;
     sweep_sample_tick=Board_NowTicks();
+#ifndef SWEEP_CENTERED_CURRENT
     if (!Protection_CheckPhaseCurrent(current,motor.current_sensing.config.phase_trip_a) ||
         (sweep_stage==SWEEP_RUNNING && !Protection_CheckPhaseCurrent(current,1.5f))) {
         App_LatchFault(APP_FAULT_CONTROL,MC_CURRENT_LIMIT);return;
     }
+#endif
     if (sweep_stage!=SWEEP_RUNNING || !App_CanContinueControl() || !Pwm_OutputsReady()) return;
     if (sweep_sample_tick-sweep_keep_tick>=timing.tick_hz/5u) { end_sweep(false);return; }
     App_ConfirmOutputsReady();
@@ -399,6 +439,13 @@ static void dispatch_test_command(const char *line)
 {
 #if defined(COMMISSION_ADC) || defined(CURRENT_SWEEP)
     if (!strcmp(line,"ADC")) { report_adc(); return; }
+#endif
+#ifdef SWEEP_CENTERED_CURRENT
+    if (!strcmp(line,"CUR")) {
+        if (fault_flags && Pwm_BridgeIsOff())
+            (void)test_reply((const uint8_t *)&centered_fault,sizeof(centered_fault));
+        return;
+    }
 #endif
 #ifdef COMMISSION_ADC
     if (!strcmp(line,"PAD")) { report_wpads(); return; }
@@ -591,7 +638,15 @@ static void process_frame(const AdcFrame_t *frame)
     for (unsigned i=0;i<3;i++) raw.counts[i]=frame->raw[i+1];
     if (App_GetState()==APP_CALIBRATING) {
         bool done=false;
-        CurrentStatus_t status=Pwm_BridgeIsOff()?CurrentSensing_AccumulateCalibration(&motor.current_sensing,&raw,&done):CURRENT_INVALID_FRAME;
+        CurrentStatus_t status=CURRENT_INVALID_FRAME;
+        if (Pwm_BridgeIsOff()) {
+#ifdef SWEEP_CENTERED_CURRENT
+            status=CurrentSensing_AccumulateCenteredCalibration(&motor.current_sensing,&raw,
+                                                         frame->early_w_counts,frame->late_u_counts,&done);
+#else
+            status=CurrentSensing_AccumulateCalibration(&motor.current_sensing,&raw,&done);
+#endif
+        }
         if(status!=CURRENT_OK)App_LatchFault(APP_FAULT_ADC,status);
         else if(done)App_CalibrationComplete();
         return;
@@ -665,6 +720,9 @@ static void control_frame(const AdcFrame_t *frame,void *ctx)
     if (!fault_flags && previous!=APP_FAULT && App_GetState()==APP_FAULT) {
         fault_sample=latest_sample;
         fault_flags=latest_flags;
+#ifdef SWEEP_CENTERED_CURRENT
+        capture_centered_fault(frame);
+#endif
     }
 #ifdef CURRENT_SWEEP
     if (sweep_stage==SWEEP_RUNNING && !App_CanContinueControl()) end_sweep(false);

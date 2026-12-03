@@ -14,6 +14,7 @@ $(error CONTINUOUS_HFI requires the rotating-HFI bench profile)
 endif
 endif
 CURRENT_PAIR ?= $(if $(filter 1,$(CURRENT_SWEEP)),0,1)
+SWEEP_CENTERED_CURRENT ?= $(if $(filter 1-1,$(CURRENT_SWEEP)-$(CURRENT_PAIR)),1,0)
 ROLLING_SCANS ?= 5
 BOARD_24V ?= 1
 ifneq ($(BOARD_24V),1)
@@ -83,6 +84,12 @@ ifneq ($(M3508_BENCH),1)
 $(error SWEEP_SWD requires the M3508 fixed-axis bench profile)
 endif
 timing_suffix := $(timing_suffix)-swd
+endif
+ifeq ($(SWEEP_CENTERED_CURRENT),1)
+ifneq ($(CURRENT_SWEEP)-$(CURRENT_PAIR),1-1)
+$(error SWEEP_CENTERED_CURRENT requires CURRENT_SWEEP=1 CURRENT_PAIR=1)
+endif
+timing_suffix := $(timing_suffix)-center
 endif
 ifeq ($(SIX_STEP_JOG),1)
 ifneq ($(MOTOR_3508)-$(BOARD_R010)-$(PWM_HZ),1-1-10000)
@@ -157,6 +164,9 @@ CPPFLAGS += -DCOMMISSION_ADC -DUSER_VECT_TAB_ADDRESS
 endif
 ifeq ($(CURRENT_SWEEP),1)
 CPPFLAGS += -DCURRENT_SWEEP -DUSER_VECT_TAB_ADDRESS
+ifeq ($(SWEEP_CENTERED_CURRENT),1)
+CPPFLAGS += -DSWEEP_CENTERED_CURRENT
+endif
 ifeq ($(CURRENT_PAIR),0)
 CPPFLAGS += -DCURRENT_SWEEP_UV_PAIR
 endif

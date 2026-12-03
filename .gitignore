@@ -26,6 +26,7 @@ build/
 /控制框图/*.xdv
 
 # Local OS and editor state
+__pycache__/
 Thumbs.db
 .DS_Store
 *.swp

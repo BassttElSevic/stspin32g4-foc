@@ -41,6 +41,15 @@
 #ifndef BOARD_SELECT_CURRENT_PAIR
 #define BOARD_SELECT_CURRENT_PAIR 1
 #endif
+#ifdef SWEEP_CENTERED_CURRENT
+#if !defined(CURRENT_SWEEP) || !BOARD_SELECT_CURRENT_PAIR || defined(CURRENT_SWEEP_UV_PAIR)
+#error "Centered current sampling requires the three-shunt sweep profile"
+#endif
+/* Static injected contexts: ADC1 W,W and ADC2 U,V,U. In both sequences
+ * rank 2 has the same aperture. ADC2 finishes last and owns the frame IRQ. */
+#define BOARD_CENTERED_ADC1_RANKS (1u | (13u<<ADC_JSQR_JSQ1_Pos) | (13u<<ADC_JSQR_JSQ2_Pos))
+#define BOARD_CENTERED_ADC2_RANKS (2u | (18u<<ADC_JSQR_JSQ1_Pos) | (16u<<ADC_JSQR_JSQ2_Pos) | (18u<<ADC_JSQR_JSQ3_Pos))
+#endif
 #if BOARD_SELECT_CURRENT_PAIR && (BOARD_RECONSTRUCT_V || defined(ADC_V_FIRST_TEST) || \
     defined(ADC_OFF_PAD_TEST) || defined(ADC_V_PAD_OBSERVE) || defined(ADC_V_REPEAT_TEST) || \
     defined(ADC_OFF_U_PAIR_TEST) || defined(SHUNT_PROBE_PHASE))

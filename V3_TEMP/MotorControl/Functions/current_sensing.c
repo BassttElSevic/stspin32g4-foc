@@ -29,16 +29,20 @@ CurrentStatus_t CurrentSensing_Init(CurrentSensing_t *s, const CurrentSamplingCo
             (full*c->shunt_ohm[i]*c->amplifier_gain[i]);
     return CURRENT_OK;
 }
+static bool at_rail(const CurrentSensing_t *s,uint16_t value)
+{
+    uint32_t full=(1u<<s->config.adc_resolution_bits)-1u;
+    return value<=s->config.adc_rail_margin_counts || value>=full-s->config.adc_rail_margin_counts;
+}
+
 static CurrentStatus_t check(const CurrentSensing_t *s,const CurrentADCData_t *r,unsigned channels)
 {
     if (!s || !r || !r->sampling_window_valid ||
         (r->valid_channel_mask & channels)!=channels)
         return CURRENT_INVALID_FRAME;
-    uint32_t full=(1u<<s->config.adc_resolution_bits)-1u;
     for (unsigned i=0;i<s->config.channel_count;i++) {
         if (!(channels&(1u<<i))) continue;
-        if (r->counts[i]<=s->config.adc_rail_margin_counts ||
-            r->counts[i]>=full-s->config.adc_rail_margin_counts) return CURRENT_ADC_SATURATED;
+        if (at_rail(s,r->counts[i])) return CURRENT_ADC_SATURATED;
     }
     return CURRENT_OK;
 }
@@ -46,6 +50,11 @@ CurrentStatus_t CurrentSensing_BeginCalibration(CurrentSensing_t *s,uint32_t cou
 {
     if (!s || count<2 || count>65535) return CURRENT_BAD_CONFIG;
     memset(s->calibration_sum,0,sizeof(s->calibration_sum));
+#ifdef SWEEP_CENTERED_CURRENT
+    s->centered_count=0;
+    s->early_w_sum=0;
+    s->late_u_sum=0;
+#endif
     s->calibration_count=0; s->calibration_target=count; s->calibrated=false; return CURRENT_OK;
 }
 CurrentStatus_t CurrentSensing_AccumulateCalibration(CurrentSensing_t *s,const CurrentADCData_t *r,bool *done)
@@ -113,6 +122,72 @@ CurrentStatus_t CurrentSensing_UpdatePair(const CurrentSensing_t *s,const Curren
     if (!s || s->config.channel_count!=3u || omitted_channel>=3u) return CURRENT_BAD_CONFIG;
     return update(s,r,7u&~(1u<<omitted_channel),out);
 }
+
+#ifdef SWEEP_CENTERED_CURRENT
+static CurrentStatus_t check_centered(const CurrentSensing_t *s,const CurrentADCData_t *raw,
+                                      uint16_t early_w,uint16_t late_u)
+{
+    if (!s || s->config.channel_count!=3u || s->config.location!=SENSE_LOW_SIDE ||
+        s->config.phase_for_channel[0]!=PHASE_A || s->config.phase_for_channel[1]!=PHASE_B ||
+        s->config.phase_for_channel[2]!=PHASE_C) return CURRENT_BAD_CONFIG;
+    CurrentStatus_t status=check(s,raw,7u);
+    if (status!=CURRENT_OK) return status;
+    return at_rail(s,early_w) || at_rail(s,late_u) ? CURRENT_ADC_SATURATED : CURRENT_OK;
+}
+
+CurrentStatus_t CurrentSensing_AccumulateCenteredCalibration(CurrentSensing_t *s,
+    const CurrentADCData_t *raw,uint16_t early_w,uint16_t late_u,bool *finished)
+{
+    if (!finished) return CURRENT_BAD_CONFIG;
+    *finished=false;
+    CurrentStatus_t status=check_centered(s,raw,early_w,late_u);
+    if (status!=CURRENT_OK) return status;
+    if (s->centered_count!=s->calibration_count) return CURRENT_INVALID_FRAME;
+    status=CurrentSensing_AccumulateCalibration(s,raw,finished);
+    if (status!=CURRENT_OK) return status;
+    /* A maximum of 65535 accepted frames of at most 65535 counts fits uint32_t. */
+    s->early_w_sum+=early_w;
+    s->late_u_sum+=late_u;
+    ++s->centered_count;
+    if (*finished) {
+        s->early_w_zero=(float)s->early_w_sum/s->centered_count;
+        s->late_u_zero=(float)s->late_u_sum/s->centered_count;
+        const float full=(float)((1u<<s->config.adc_resolution_bits)-1u);
+        const float margin=s->config.adc_rail_margin_counts;
+        float w_range=fminf(s->early_w_zero,full-s->early_w_zero)-margin;
+        float u_range=fminf(s->late_u_zero,full-s->late_u_zero)-margin;
+        if (w_range*fabsf(s->amps_per_count[2])<s->config.phase_trip_a ||
+            u_range*fabsf(s->amps_per_count[0])<s->config.phase_trip_a) {
+            s->calibrated=false;
+            *finished=false;
+            return CURRENT_BAD_CONFIG;
+        }
+    }
+    return CURRENT_OK;
+}
+
+CurrentStatus_t CurrentSensing_UpdateCentered(const CurrentSensing_t *s,
+    const CurrentADCData_t *raw,uint16_t early_w,uint16_t late_u,float trip_a,PhaseCurrent_t *out)
+{
+    if (!out || !isfinite(trip_a) || trip_a<=0.0f) return CURRENT_BAD_CONFIG;
+    *out=(PhaseCurrent_t){NAN,NAN,NAN};
+    CurrentStatus_t status=check_centered(s,raw,early_w,late_u);
+    if (status!=CURRENT_OK) return status;
+    if (!s->calibrated || !s->centered_count || s->centered_count!=s->calibration_target)
+        return CURRENT_NOT_CALIBRATED;
+    const float *zero=s->config.zero_offset_counts,*scale=s->amps_per_count;
+    float u1=(raw->counts[0]-zero[0])*scale[0], u3=(late_u-s->late_u_zero)*scale[0];
+    float v2=(raw->counts[1]-zero[1])*scale[1], w2=(raw->counts[2]-zero[2])*scale[2];
+    float w1=(early_w-s->early_w_zero)*scale[2];
+    if (!isfinite(u1) || !isfinite(u3) || !isfinite(v2) || !isfinite(w2) || !isfinite(w1))
+        return CURRENT_BAD_CONFIG;
+    if (fabsf(u1)>=trip_a || fabsf(u3)>=trip_a || fabsf(v2)>=trip_a ||
+        fabsf(w2)>=trip_a || fabsf(w1)>=trip_a) return CURRENT_OVER_LIMIT;
+    /* U1 and U3 bracket the V2/W2 aperture at equal time offsets. */
+    *out=(PhaseCurrent_t){0.5f*(u1+u3),v2,w2};
+    return CURRENT_OK;
+}
+#endif
 
 void CurrentSensing_ReadScale(const CurrentSensing_t *s,float zero[3],float amps_per_count[3])
 {

@@ -51,7 +51,9 @@ mingw32-make BOARD_R010=1 MOTOR_3508=1 CURRENT_SWEEP=1 release
 
 此构建在同一触发沿采样 U、V。U 由 OPAMP3 经原理图空置的 PB1 进 ADC1，V 由 OPAMP2 内部进 ADC2。W 按三线电机的 `iW = -iU - iV` 重建，参与三相电流保护。零点校准与 ADC 贴轨检查应用于两路实测值。这个接法要求 PB1 未连接其他电路。
 
-三相采样链都正常时，可追加 `CURRENT_PAIR=1` 构建三路校准版。关桥时直接读取 U、V、W，开桥时使用 W 与 U/V 中同一时刻采样的一路重建第三相。可用 `python Tools/uart_jog.py COM6 --adc` 查看三相校准记录。
+三相采样链都正常时，可追加 `CURRENT_PAIR=1`。与 `CURRENT_SWEEP=1` 搭配时默认启用 `SWEEP_CENTERED_CURRENT=1`，构建目录以 `-center-3508` 结尾。固件在功率桥关闭时采集 1024 帧，对早 U、早 W、中 V、中 W、晚 U 五个采样位置分别求零点。扫频反馈用早、晚 U 换算电流的平均值估计中间时刻的 U，中 V 和中 W 直接测量。这样可消除 U 电流在两次采样间呈线性变化时的一阶时间偏差。五笔原码都检查贴轨，每笔换算电流都按同一个 1.5 A 限值检查。转折或快速开关纹波会给 U 的时间插值带来误差。可用 `python Tools/uart_jog.py COM6 --adc` 查看 ADC 状态、校准帧数和三相原码。
+
+复现先前的 `CURRENT_PAIR=1` 测试可显式指定 `SWEEP_CENTERED_CURRENT=0`。这一档取同时采样的两相，按三线电机的电流和重建第三相。
 
 ```powershell
 python Tools/current_sweep.py COM6
@@ -72,7 +74,7 @@ mingw32-make BOARD_R010=1 MOTOR_3508=1 CURRENT_SWEEP=1 CURRENT_PAIR=1 M3508_BENC
 python Tools/m3508_bench.py COM6 --run --rotor-locked --csv m3508_bench.csv
 ```
 
-烧录目录名含 `-sweep-bench-3508` 的固件。机械锁轴并使用限流电源。程序先测 0.12、0.23、0.34 A 三个平台，再用 0.10 A 峰值测两轴 12 个频点，覆盖约 15～1800 Hz，最后每轴用 0.15 A 峰值重复 300、450、700 Hz，交流测试的 d 轴偏置为 0.20 A。每段分别保存两个测量半窗，CSV 包含电流、PI 指令电压、板载 ADC 端电压及交叉轴电流，直流平台另存 `_dc.csv`。`--read-bins` 可从关桥后的板上读取已完整采集的段。功率桥关闭时，串口 `!RST` 加换行可请求主控软件复位。
+烧录本次构建目录中的一体化固件，默认目录以 `-sweep-bench-center-3508` 结尾。机械锁轴并使用限流电源。程序先测 0.12、0.23、0.34 A 三个平台，再用 0.10 A 峰值测两轴 12 个频点，覆盖约 15～1800 Hz，最后每轴用 0.15 A 峰值重复 300、450、700 Hz，交流测试的 d 轴偏置为 0.20 A。每段分别保存两个测量半窗，CSV 包含电流、PI 指令电压、板载 ADC 端电压及交叉轴电流，直流平台另存 `_dc.csv`。`--read-bins` 可从关桥后的板上读取已完整采集的段。功率桥关闭时，串口 `!RST` 加换行可请求主控软件复位。
 
 端电压按工程中的分压比、时序和 RC 时间常数修正。程序仅在两半窗以及多个频点的质量合格时报告端口电阻和测试方向的增量电感初估。转子磁极方向未校准时，两个测试方向属于固定定子坐标。1 V 电压上限、1.5 A 相电流保护和串口心跳沿用锁轴扫频设置。
 
@@ -80,7 +82,7 @@ python Tools/m3508_bench.py COM6 --run --rotor-locked --csv m3508_bench.csv
 
 ## M3508 绕组电阻与电感辨识
 
-在 `V3_TEMP` 下构建独立的 `-bench-winding-3508` 固件。上电后等待串口命令。普通六步和一体化扫频镜像仍可用各自的构建开关生成。
+在 `V3_TEMP` 下构建独立的绕组辨识固件，默认串口镜像以 `-bench-winding-center-3508` 结尾。上电后等待命令。普通六步和一体化扫频镜像仍可用各自的构建开关生成。
 
 ```powershell
 mingw32-make BOARD_R010=1 MOTOR_3508=1 CURRENT_SWEEP=1 CURRENT_PAIR=1 M3508_WINDING=1 release
@@ -103,7 +105,7 @@ python Tools/m3508_winding.py --replay winding.json
 
 ```powershell
 mingw32-make BOARD_R010=1 MOTOR_3508=1 CURRENT_SWEEP=1 CURRENT_PAIR=1 M3508_WINDING=1 SWEEP_SWD=1 release
-$elf = '.\build-v3-formal-pwm30000-ctrl20000-pair1-vscan5-scdefault-r010-sweep-bench-winding-swd-3508\STSPIN32G4.elf'
+$elf = '.\build-v3-formal-pwm30000-ctrl20000-pair1-vscan5-scdefault-r010-sweep-bench-winding-swd-center-3508\STSPIN32G4.elf'
 ```
 
 通过 STM32CubeProgrammer 烧录同目录下的 `STSPIN32G4.hex`，校验并让应用运行，然后断开编程器的软件会话，保持探头与板子相连。上位机使用配套 ELF 核对板上镜像。先读取状态、ADC 校准和关桥母线采样。
@@ -121,7 +123,7 @@ python Tools/m3508_winding.py --stlink $elf --run --rotor-locked --output windin
 python Tools/m3508_winding.py --replay winding_20V.json
 ```
 
-要测电流环带宽，将构建命令中的 `M3508_WINDING=1` 改为 `M3508_BENCH=1`，烧录新生成的 `-sweep-bench-swd-3508` 镜像。把 `$elf` 换成新镜像对应的 ELF，并在同样的锁轴、限流条件下运行 `python Tools/m3508_bench.py --stlink $elf --run --rotor-locked --csv current_loop_20V.csv`。
+要测电流环带宽，将构建命令中的 `M3508_WINDING=1` 改为 `M3508_BENCH=1`，烧录新生成的 `-sweep-bench-swd-center-3508` 镜像。把 `$elf` 换成新镜像对应的 ELF，并在同样的锁轴、限流条件下运行 `python Tools/m3508_bench.py --stlink $elf --run --rotor-locked --csv current_loop_20V.csv`。
 
 ## COM6 软件复位与烧录交接
 
