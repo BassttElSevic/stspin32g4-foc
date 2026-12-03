@@ -305,3 +305,11 @@ void HAL_TIMEx_BreakCallback(TIM_HandleTypeDef *h){if(h->Instance==TIM1)Board_Em
 void HAL_TIMEx_Break2Callback(TIM_HandleTypeDef *h){if(h->Instance==TIM1)Board_EmergencyDisable();}
 
 bool Pwm_MainOutputEnabled(void){return (TIM1->BDTR&TIM_BDTR_MOE)!=0;}
+#ifdef M3508_ADC_AUDIT
+void Pwm_AuditReadCompares(uint16_t ccr[3])
+{
+    ccr[0]=(uint16_t)TIM1->CCR1;
+    ccr[1]=(uint16_t)TIM1->CCR2;
+    ccr[2]=(uint16_t)TIM1->CCR3;
+}
+#endif

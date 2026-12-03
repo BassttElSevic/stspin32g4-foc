@@ -31,6 +31,10 @@
 #endif
 #ifdef M3508_WINDING
 #include "winding_bus_diag.h"
+#include "bench_packet.h"
+#endif
+#ifdef M3508_ADC_AUDIT
+#include "adc_audit.h"
 #endif
 #ifdef COMMISSION_ADC
 #include "commission_pads.h"
@@ -251,15 +255,8 @@ static void send_bench_reply(uint8_t *reply,size_t length,size_t capacity)
 {
     if (!length || length>capacity) return;
 #ifdef M3508_WINDING
-    if (length+2u>capacity) return;
-    uint16_t crc=0xffffu;
-    for (size_t i=0;i<length;++i) {
-        crc^=(uint16_t)reply[i]<<8;
-        for (unsigned bit=0;bit<8;++bit)
-            crc=(uint16_t)((crc<<1)^((crc&0x8000u)?0x1021u:0u));
-    }
-    reply[length++]=(uint8_t)crc;
-    reply[length++]=(uint8_t)(crc>>8);
+    length=Bench_AppendCRC(reply,length,capacity);
+    if (!length) return;
 #endif
     (void)test_reply(reply,(uint16_t)length);
 }
@@ -316,6 +313,13 @@ static void sweep_request(const char *command)
         uint8_t reply[64];
         size_t n=CurrentSweep_Capabilities(reply,sizeof(reply));
         send_bench_reply(reply,n,sizeof(reply));
+#ifdef M3508_ADC_AUDIT
+    } else if (command[0]=='A' && (sweep_stage==SWEEP_FINISHED || sweep_stage==SWEEP_ABORTED) &&
+               Pwm_BridgeIsOff()) {
+        uint8_t reply[64];
+        size_t n=AdcAudit_Read(command,&motor.current_sensing,reply,sizeof(reply));
+        if (n) (void)test_reply(reply,(uint16_t)n);
+#endif
 #ifdef M3508_WINDING
     } else if (!strcmp(command,"VMP") && sweep_stage!=SWEEP_RUNNING && Pwm_BridgeIsOff() &&
                (App_GetState()==APP_IDLE || App_GetState()==APP_FAULT)) {
@@ -412,6 +416,10 @@ static void sweep_frame(const CurrentADCData_t *raw,const AdcFrame_t *frame)
     if (status!=CURRENT_OK) { App_LatchFault(APP_FAULT_ADC,status);return; }
     diagnostic.current_a=current;
     sweep_sample_tick=Board_NowTicks();
+#ifdef M3508_ADC_AUDIT
+    if (sweep_stage==SWEEP_FRESH && App_GetState()==APP_IDLE && Pwm_BridgeIsOff())
+        AdcAudit_OffFrame(frame);
+#endif
 #ifndef SWEEP_CENTERED_CURRENT
     if (!Protection_CheckPhaseCurrent(current,motor.current_sensing.config.phase_trip_a) ||
         (sweep_stage==SWEEP_RUNNING && !Protection_CheckPhaseCurrent(current,1.5f))) {

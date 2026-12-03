@@ -112,6 +112,12 @@ $(error M3508_PI_TUNED requires the low-signal fine bandwidth profile)
 endif
 timing_suffix := $(timing_suffix)-pituned
 endif
+ifeq ($(M3508_ADC_AUDIT),1)
+ifneq ($(M3508_PI_TUNED)-$(M3508_BANDWIDTH_300)-$(SWEEP_CENTERED_CURRENT)-$(SWEEP_SWD),1-1-1-1)
+$(error M3508_ADC_AUDIT requires the centered SWD 300 Hz tuned PI bench)
+endif
+timing_suffix := $(timing_suffix)-adcaudit
+endif
 ifeq ($(SWEEP_SWD),1)
 ifneq ($(M3508_BENCH),1)
 $(error SWEEP_SWD requires the M3508 fixed-axis bench profile)
@@ -217,6 +223,9 @@ CPPFLAGS += -DM3508_BANDWIDTH_300
 endif
 ifeq ($(M3508_PI_TUNED),1)
 CPPFLAGS += -DM3508_PI_TUNED
+endif
+ifeq ($(M3508_ADC_AUDIT),1)
+CPPFLAGS += -DM3508_ADC_AUDIT
 endif
 ifeq ($(SWEEP_SWD),1)
 CPPFLAGS += -DSWEEP_SWD

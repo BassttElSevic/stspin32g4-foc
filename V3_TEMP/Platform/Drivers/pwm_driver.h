@@ -27,6 +27,9 @@ bool Pwm_FlyingCommitDue(void);
 #endif
 /* Once per ADC control frame; writes next control-boundary preloads, deadline checked. */
 PlatformStatus_t Pwm_Commit(const PwmCommand_t *command);
+#ifdef M3508_ADC_AUDIT
+void Pwm_AuditReadCompares(uint16_t ccr[3]);
+#endif
 uint32_t Pwm_LastWriteTick(void);
 void Pwm_OnCarrierUpdate(void); /* IRQ binding is implemented by carrier_sampling.c. */
 bool Pwm_AdvanceBridge(uint32_t sequence);

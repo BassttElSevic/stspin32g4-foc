@@ -84,6 +84,27 @@ python Tools/m3508_bench.py COM6 --run --rotor-locked --csv m3508_bench.csv
 
 要对比 300 Hz 附近的跟随能力，在低激励细扫命令中再加 `M3508_BANDWIDTH_300=1`，让原 PI 和新 PI 共用同一组频点。先构建原 PI 对照镜像，再追加 `M3508_PI_TUNED=1` 构建新 PI 镜像。两者的 SWD 目录分别含 `-fine-target300-swd-` 和 `-fine-target300-pituned-swd-`。两组都以 0.05 A 峰值扫频，在 265、285、300、325、355 Hz 附近加密测点。新 PI 的定子 α、β 轴 Kp 分别为 0.05240、0.06710 V/A，由锁轴电感 27.8、35.6 µH 和 300 Hz 目标计算；Ki 分别为 1600、1150 V/(A·s)，依据小信号扫频时实测电流对 PI 输出电压的响应选取。上位机可在关桥时读回四个系数，扫频 CSV 也记录实际系数。
 
+### 双 ADC 采样一致性
+
+在 `V3_TEMP` 下构建带原始样本记录的 300 Hz 新 PI 固件。多出的记录缓冲占用约 12 KB RAM。
+
+```powershell
+mingw32-make BOARD_R010=1 MOTOR_3508=1 CURRENT_SWEEP=1 CURRENT_PAIR=1 M3508_BENCH=1 M3508_LOW_SIGNAL=1 M3508_BANDWIDTH_FINE=1 M3508_BANDWIDTH_300=1 M3508_PI_TUNED=1 SWEEP_SWD=1 M3508_ADC_AUDIT=1 release
+```
+
+每帧在早、中、晚三个时刻分别采 U/W、V/W、U。工具用五个位置各自的校准零点换算安培，在中间时刻计算三相和 `r = (U早 + U晚)/2 + V中 + W中`。轮换三个相名，三相和相同。这个量对共同的增益偏差和相互抵消的读数误差都不敏感。另存的 `U晚 − U早` 跨两个采样间隔，`W中 − W早` 跨一个间隔，两者都包含真实的绕组电流变化。
+
+校零后最多保存 32 帧关桥样本。带电时每段在稳定过程、前半采集窗、后半采集窗各分四层，每层预选一帧。完整扫频共取 396 帧。报告按关桥、直流、两轴交流和距理想 PWM 比较边沿的时间分组，给出样本数、三相和的中位数及绝对值分布。关桥样本另报五个位置的中位数和中位绝对偏差。边沿距离来自定时器；分析电流变化与实际开关瞬态需要额外参照。故障触发帧单列。分位数只描述抽取的样本。
+
+旧记录中有 `CUR1` 故障帧时，可以直接离线回放。使用带记录功能的固件，锁轴扫频结束或中止、功率桥已关闭后，可用配套 ELF 导出新记录。`--stlink` 只请求状态和已有采样，输出文件须为新文件。
+
+```powershell
+python Tools/adc_sampling_audit.py --replay resistance.json
+$elf = '.\build-v3-formal-pwm30000-ctrl20000-pair1-vscan5-scdefault-r010-sweep-bench-low-fine-target300-pituned-adcaudit-swd-center-3508\STSPIN32G4.elf'
+python Tools/adc_sampling_audit.py --stlink $elf --output adc_audit.json
+python Tools/adc_sampling_audit.py --replay adc_audit.json
+```
+
 ## M3508 绕组电阻与电感辨识
 
 在 `V3_TEMP` 下构建独立的绕组辨识固件，默认串口镜像以 `-bench-winding-center-3508` 结尾。上电后等待命令。普通六步和一体化扫频镜像仍可用各自的构建开关生成。

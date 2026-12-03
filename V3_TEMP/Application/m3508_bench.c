@@ -5,6 +5,9 @@
 #include "foc.h"
 #include "motor_config.h"
 #include "system_config.h"
+#ifdef M3508_ADC_AUDIT
+#include "adc_audit.h"
+#endif
 #include <math.h>
 #include <string.h>
 
@@ -82,6 +85,9 @@ bool CurrentSweep_Begin(float dt,uint32_t tick_hz)
     stage=0;
     cosine=1.0f;
     sine=0.0f;
+#ifdef M3508_ADC_AUDIT
+    AdcAudit_Begin();
+#endif
     return true;
 }
 
@@ -161,6 +167,9 @@ SweepStep_t CurrentSweep_Step(PhaseCurrent_t current,const AdcFrame_t *frame,Pwm
         }
     }
     const Tone *osc=&tones[tone];
+#ifdef M3508_ADC_AUDIT
+    AdcAudit_DriveFrame(step,position,frame);
+#endif
     const float next=sine*osc->cosine+cosine*osc->sine;
     cosine=cosine*osc->cosine-sine*osc->sine;
     sine=next;
