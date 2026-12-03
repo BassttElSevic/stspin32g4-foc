@@ -390,7 +390,9 @@ static void sweep_frame(const CurrentADCData_t *raw,const AdcFrame_t *frame)
     CurrentStatus_t status;
 #ifdef SWEEP_CENTERED_CURRENT
     float trip=motor.current_sensing.config.phase_trip_a;
+#ifndef M3508_RESISTANCE
     if (sweep_stage==SWEEP_RUNNING) trip=fminf(trip,1.5f);
+#endif
     status=CurrentSensing_UpdateCentered(&motor.current_sensing,raw,frame->early_w_counts,
                                          frame->late_u_counts,trip,&current);
     if (status==CURRENT_OVER_LIMIT) {

@@ -26,6 +26,10 @@ class Profile(NamedTuple):
     phase_limit_a: float
     voltage_limit_v: float
 
+    @property
+    def total_stages(self):
+        return 3 + self.dc_points + 2 * self.tones
+
 
 class CommonMode(NamedTuple):
     stage: int
@@ -72,7 +76,6 @@ LAYOUTS = {
     "V": (b"MWV2", struct.Struct("<4B7HI3HI")),
     "E": (b"MWE1", struct.Struct("<4B7H2I")),
 }
-TOTAL = 17
 
 
 def layout(name):
@@ -106,10 +109,12 @@ def decode(name, packet):
         return fields
     if name == "CAP":
         p = Profile(*fields)
-        expected_peak = .90 if p.version == 3 else .30
-        if (p.version not in (1, 2, 3) or p[1:4] != (8, 3, 2) or not 0 < p.tau_s < .001
+        expected_peak = .90 if p.version in (3, 4, 5) else .30
+        expected_layout = (8, 0, 2) if p.version in (4, 5) else (8, 3, 2)
+        expected_trip = 6.0 if p.version == 5 else 1.5
+        if (p.version not in (1, 2, 3, 4, 5) or p[1:4] != expected_layout or not 0 < p.tau_s < .001
                 or not 0 < p.current_lsb_a < .05 or not 0 < p.terminal_lsb_v < .04
-                or abs(p.peak_ref_a-expected_peak) >= .005 or p.phase_limit_a != 1.5 or p.voltage_limit_v != 1):
+                or abs(p.peak_ref_a-expected_peak) >= .005 or p.phase_limit_a != expected_trip or p.voltage_limit_v != 1):
             raise ValueError("Unsupported winding firmware/profile")
         return p
     stage, subset = divmod(int(name[1:]), 4)
@@ -201,32 +206,53 @@ def scale_check(rows, lsb):
 
 
 def evaluate(run):
-    from winding_fit import analyze, format_result
+    from winding_fit import analyze, format_result, provisional_resistance
     if run["format"] != "MWC1-crc16-v1":
         raise ValueError("Unsupported measurement file")
     packets = run["packets"]
     profile = decode("CAP", bytes.fromhex(packets["CAP"]))
     count = run["completed_stages"]
-    if type(count) is not int or not 0 <= count <= TOTAL:
+    if type(count) is not int or not 0 <= count <= profile.total_stages:
         raise ValueError("Invalid stage count")
+    if profile.tones == 0 and any(key.startswith("M") for key in packets):
+        raise ValueError("Unexpected AC data in the resistance-only profile")
     rows = {"C": [], "R": [], "M": []}
+    packet_issues = []
     for name in requests_for(count):
-        rows[name[0]].append(decode(name, bytes.fromhex(packets[name])))
+        try:
+            rows[name[0]].append(decode(name, bytes.fromhex(packets[name])))
+        except (KeyError, ValueError) as exc:
+            if profile.tones:
+                raise
+            packet_issues.append(f"{name}: missing or invalid record ({exc})")
     issues, gains = scale_check(rows["C"], profile.terminal_lsb_v)
-    print(f"Completed {count}/{TOTAL} stages")
+    issues.extend(packet_issues)
+    print(f"Completed {count}/{profile.total_stages} stages")
     if gains:
         for i,p in enumerate("UVW"):
             per_channel = [g[i] for g in gains]
             print(f"{p} common-mode gain range {min(per_channel):.4f}..{max(per_channel):.4f}")
-    if issues or count != TOTAL or run["status"]["sweep"] != 2 or run["status"]["fault"] or run["status"]["flags"] & 2:
+    state = run["status"]
+    if issues or count != profile.total_stages or state["sweep"] != 2 or state["fault"] or state["flags"] & 2:
         for reason in issues:
             print(reason)
         print("Winding model withheld: incomplete run or terminal-voltage self-check failed.")
-        return False
-    result = analyze(rows["R"], rows["M"], profile)
-    print(format_result(result))
-    required = ("l_alpha_h", "l_beta_h") if profile.version == 3 else ("rs_ohm", "l_alpha_h", "l_beta_h")
-    return all(result[k] is not None for k in required)
+        qualified = False
+    else:
+        result = analyze(rows["R"], rows["M"], profile)
+        print(format_result(result, resistance_only=profile.tones == 0))
+        if profile.tones:
+            required = ("l_alpha_h", "l_beta_h") if profile.version == 3 else ("rs_ohm", "l_alpha_h", "l_beta_h")
+            return all(result[k] is not None for k in required)
+        qualified = result["rs_ohm"] is not None
+    if not qualified and not profile.tones and state["sweep"] in (2, 3) and not state["flags"] & 2:
+        estimate = provisional_resistance(rows["R"], profile)
+        if estimate is not None:
+            center, amplitude, low, high, pairs = estimate
+            print(f"Provisional Rs (not qualified): {1000*center:.1f} mohm at +/-{amplitude:.2f} A, "
+                  f"four half/grid estimates {1000*low:.1f}..{1000*high:.1f} mohm, "
+                  f"{pairs} complete bipolar pair(s)")
+    return qualified
 
 
 def adc_state(port):
@@ -286,8 +312,10 @@ def acquire(args):
         packets = {"CAP": read_packet(link, buffer, "CAP").hex()}
         profile = decode("CAP", bytes.fromhex(packets["CAP"]))
         if (args.run or args.bus_check) and profile.version == 1:
-            raise RuntimeError("This action requires winding v2 or v3 with a fixed bus-protection aperture")
-        print(f"Winding v{profile.version}, AC reference {profile.peak_ref_a:.2f} A peak, "
+            raise RuntimeError("This action requires winding v2 or later with a fixed bus-protection aperture")
+        reference = (f"bipolar DC maximum {profile.peak_ref_a:.2f} A" if profile.tones == 0
+                     else f"AC reference {profile.peak_ref_a:.2f} A peak")
+        print(f"Winding v{profile.version}, {reference}, "
               f"phase trip {profile.phase_limit_a:.2f} A, voltage limit {profile.voltage_limit_v:.2f} V")
         state = query(link, buffer)
         report(state)
@@ -314,8 +342,8 @@ def acquire(args):
         state = query(link, buffer)
         if state.flags & 2 or state.sweep not in (2, 3):
             raise RuntimeError("Result retrieval requires a finished/aborted run with bridge off")
-        stages = round(state.progress * TOTAL)
-        if not 0 <= stages <= TOTAL or abs(stages/TOTAL - state.progress) > .001:
+        stages = round(state.progress * profile.total_stages)
+        if not 0 <= stages <= profile.total_stages or abs(stages/profile.total_stages - state.progress) > .001:
             raise RuntimeError("Unexpected progress in status")
         for name in requests_for(stages):
             packets[name] = read_packet(link, buffer, name).hex()
@@ -323,7 +351,7 @@ def acquire(args):
                      **source, completed_stages=stages, status=state._asdict(), packets=packets)
         if state.fault:
             saved["adc"] = adc_state(link)
-            if profile.version in (2, 3):
+            if profile.version >= 2:
                 evidence = read_packet(link, buffer, "E00")
                 saved["packets"]["E00"] = evidence.hex()
                 saved["fault_evidence"] = dict(zip(("reason","stage","slot","reserved","position",

@@ -79,6 +79,15 @@ $(error M3508_INDUCTANCE requires M3508_WINDING=1 and centered three-shunt curre
 endif
 timing_suffix := $(timing_suffix)-inductance
 endif
+ifeq ($(M3508_RESISTANCE),1)
+ifneq ($(M3508_WINDING)-$(SWEEP_CENTERED_CURRENT),1-1)
+$(error M3508_RESISTANCE requires M3508_WINDING=1 and centered three-shunt current sampling)
+endif
+ifeq ($(M3508_INDUCTANCE),1)
+$(error Select either M3508_RESISTANCE or M3508_INDUCTANCE for a dedicated winding measurement)
+endif
+timing_suffix := $(timing_suffix)-resistance-v5
+endif
 ifeq ($(M3508_LOW_SIGNAL),1)
 ifneq ($(M3508_BENCH)-$(filter 1,$(M3508_WINDING)),1-)
 $(error M3508_LOW_SIGNAL is only available for the M3508 wideband bench)
@@ -190,6 +199,9 @@ CPPFLAGS += -DM3508_WINDING
 endif
 ifeq ($(M3508_INDUCTANCE),1)
 CPPFLAGS += -DM3508_INDUCTANCE
+endif
+ifeq ($(M3508_RESISTANCE),1)
+CPPFLAGS += -DM3508_RESISTANCE
 endif
 endif
 ifeq ($(SIX_STEP_JOG),1)

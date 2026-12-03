@@ -6,6 +6,7 @@ import statistics
 
 
 DC_REFERENCES = (0.16, -0.16, -0.32, 0.32, 0.32, -0.32, -0.16, 0.16)
+RESISTANCE_REFERENCES = (0.45, -0.45, -0.90, 0.90, 0.90, -0.90, -0.45, 0.45)
 REVERSALS = ((0, 1), (3, 2), (4, 5), (7, 6))
 GROUPS = tuple((half, grid) for half in range(2) for grid in range(2))
 AXIS_NAMES = ("alpha", "beta")
@@ -39,6 +40,102 @@ def line(points):
     require(variance > 0, "DC current has no measured range")
     slope = sum((i - mean_i)*(v - mean_v) for i, v in points) / variance
     return slope, mean_v - slope*mean_i
+
+
+def tracked_resistance_point(record, target, profile):
+    return (record is not None and abs(record.reference-target) < .001
+            and abs(record.current-target) <= max(4*profile.current_lsb_a, .10*abs(target)))
+
+
+def provisional_resistance(records, profile):
+    """Signed terminal-voltage/current ratio from complete, correctly tracked bipolar pairs."""
+    try:
+        indexed = index_records(records, lambda r: (r.stage, r.half, r.grid),
+                                lambda r: (r.reference, r.current, r.voltage))
+    except InvalidMeasurement:
+        return None
+    for amplitude, pairs in ((.90, ((3, 2), (4, 5))), (.45, ((0, 1), (7, 6)))):
+        differences = []
+        for pos, neg in pairs:
+            endpoints = [(indexed.get((pos, h, g)), indexed.get((neg, h, g))) for h, g in GROUPS]
+            if not all(tracked_resistance_point(p, amplitude, profile) and
+                       tracked_resistance_point(n, -amplitude, profile) for p,n in endpoints):
+                continue
+            differences.append([(p.voltage-n.voltage, p.current-n.current) for p,n in endpoints])
+        if differences:
+            # Average both opposite-order pairs when present, with equal
+            # weight per stage. A single polarity reversal cannot remove drift.
+            sums = [(sum(dv for dv, di in group), sum(di for dv, di in group)) for group in zip(*differences)]
+            slopes = [dv/di for dv,di in sums]
+            center = sum(dv for dv,di in sums)/sum(di for dv,di in sums)
+            return center, amplitude, min(slopes), max(slopes), len(differences)
+    return None
+
+
+def fit_resistance(records, profile):
+    """Estimate the fixed-alpha terminal path slope. Each group has its own offset and linear time drift."""
+    indexed = index_records(records, lambda r: (r.stage, r.half, r.grid),
+                            lambda r: (r.reference, r.current, r.voltage))
+    require(indexed.keys() == {(s, h, g) for s in range(8) for h, g in GROUPS},
+            "expected all 32 resistance plateau/half/grid records")
+    for (stage, half, grid), r in indexed.items():
+        target = RESISTANCE_REFERENCES[stage]
+        require(abs(r.reference - target) < .001, f"unexpected DC reference at plateau {stage}")
+        require(tracked_resistance_point(r, target, profile),
+                f"plateau {stage} current {r.current:.3f} A does not track {target:+.2f} A")
+        if half == 1:
+            early = indexed[stage, 0, grid].current
+            require(abs(r.current - early) <= max(4*profile.current_lsb_a, .03*abs(target)),
+                    f"current did not settle between halves at plateau {stage}")
+
+    high_voltages, high_currents, check_slopes = [], [], []
+    peak_residual = 0.0
+    for half, grid in GROUPS:
+        rows = [indexed[s, half, grid] for s in range(8)]
+        # Every level occurs at two times symmetric about the run midpoint.
+        # Their mean cancels a linear offset drift in subsequent differences.
+        pairs = [(rows[s], rows[7-s]) for s in range(4)]
+        levels = [((a.current+b.current)/2, (a.voltage+b.voltage)/2) for a, b in pairs]
+        low_pos, low_neg, high_neg, high_pos = levels
+        di = high_pos[0] - high_neg[0]
+        dv = high_pos[1] - high_neg[1]
+        require(dv >= 10*profile.terminal_lsb_v,
+                f"high-current bipolar span {dv*1000:.1f} mV is below ten terminal ADC codes")
+        high_currents.append(di)
+        high_voltages.append(dv)
+        slope = dv/di
+        check_slopes.append(slope)
+        # The two same-polarity slopes expose an asymmetric path even when the
+        # positive/negative differences alone happen to agree at both levels.
+        for upper, lower in ((low_pos, low_neg), (high_pos, low_pos), (low_neg, high_neg)):
+            check_slopes.append((upper[1]-lower[1]) / (upper[0]-lower[0]))
+
+        # Test all original plateaus and both chronological orders. Only a
+        # separate linear baseline for each sampling group may be removed.
+        baselines = [(s, r.voltage-slope*r.current) for s, r in enumerate(rows)]
+        drift, offset = line(baselines)
+        corrected = [r.voltage - offset - drift*s for s, r in enumerate(rows)]
+        peak_residual = max(peak_residual, max(abs(v-slope*r.current) for v, r in zip(corrected, rows)))
+        for pos, neg in REVERSALS:
+            check_slopes.append((corrected[pos]-corrected[neg])/(rows[pos].current-rows[neg].current))
+
+    rs = sum(high_voltages)/sum(high_currents)
+    require(peak_residual <= profile.terminal_lsb_v,
+            f"nonlinear or unsettled plateaus: residual {peak_residual*1000:.1f} mV exceeds one ADC code")
+    repeatability = max(abs(s-rs) for s in check_slopes)
+    # One terminal conversion has +/- 1/2 code ideal quantization error. For
+    # alpha=(2U-V-W)/3 this is at most 2/3 code at each bipolar endpoint.
+    # Reserve one current code per endpoint. Averaging adds no assumed bits.
+    di_min = min(high_currents)
+    resolution = ((4/3)*profile.terminal_lsb_v + 2*rs*profile.current_lsb_a)/(di_min-2*profile.current_lsb_a)
+    scale = max(resolution, repeatability)
+    require(scale <= .15*rs,
+            f"resolution/repeatability {1000*scale:.1f} mohm exceeds 15% of candidate {1000*rs:.1f} mohm "
+            f"(ADC {1000*resolution:.1f}, slope disagreement {1000*repeatability:.1f} mohm)")
+    return rs, scale, (
+        f"DC bipolar terminal span >= {1000*min(high_voltages):.1f} mV, current span >= {di_min:.3f} A; "
+        f"ADC resolution {1000*resolution:.1f} mohm, slope disagreement {1000*repeatability:.1f} mohm, "
+        f"peak drift-corrected residual {1000*peak_residual:.1f} mV")
 
 
 def fit_dc(records, profile):
@@ -195,11 +292,14 @@ def analyze(dc, ac, profile):
         notes.append("Invalid voltage RC constant or terminal/current ADC scale")
         return result
     try:
-        rs, envelope, detail = fit_dc(dc, profile)
+        estimator = fit_resistance if profile.version in (4, 5) else fit_dc
+        rs, envelope, detail = estimator(dc, profile)
         result.update(rs_ohm=rs, rs_spread_ohm=envelope)
         notes.append(detail)
     except InvalidMeasurement as error:
         notes.append(f"DC rejected: {error}")
+    if profile.version in (4, 5):
+        return result
     try:
         indexed = index_records(ac, lambda r: (axis_index(r.axis), r.tone, r.half, r.grid),
                                 lambda r: (r.hz, r.reference, r.current, r.cross, r.voltage, r.cross_voltage))
@@ -242,18 +342,25 @@ def analyze(dc, ac, profile):
     return result
 
 
-def format_result(result):
+def format_result(result, *, resistance_only=False):
     lines = list(result["diagnostics"])
     for key, spread, title, factor, unit in (
             ("rs_ohm", "rs_spread_ohm", "Rs", 1000, "mohm"),
             ("l_alpha_h", "l_alpha_spread_h", "L_alpha", 1e6, "uH"),
             ("l_beta_h", "l_beta_spread_h", "L_beta", 1e6, "uH")):
+        if resistance_only and key != "rs_ohm":
+            continue
         value = result[key]
         if value is None:
             lines.append(f"{title}: no qualified estimate")
         else:
             lines.append(f"{title}: {factor*value:.1f} {unit}, repeatability/resolution scale "
                          f"{factor*result[spread]:.1f} {unit}")
-    lines.append("Values use nominal R010/PGA and voltage-divider gains. The spread excludes gain calibration, "
-                 "filter tolerance, cable drop and rotor-angle uncertainty. L axes are fixed to the stator.")
+    if resistance_only:
+        lines.append("Rs is the fixed-alpha equivalent phase resistance at the board terminals, including leads "
+                     "and contacts at the test temperature. The scale describes ADC resolution and consistency; "
+                     "absolute shunt, amplifier and divider gain errors are uncalibrated.")
+    else:
+        lines.append("Values use nominal R010/PGA and voltage-divider gains. The spread excludes gain calibration, "
+                     "filter tolerance, cable drop and rotor-angle uncertainty. L axes are fixed to the stator.")
     return "\n".join(lines)

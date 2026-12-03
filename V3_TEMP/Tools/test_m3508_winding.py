@@ -4,8 +4,15 @@ import copy
 import io
 import json
 import math
+import re
 import struct
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import m3508_winding as host
 from winding_fit import analyze
@@ -61,11 +68,8 @@ def carrier(slot):
     return 1.2*math.cos(angle) + 0.15*math.sin(3*angle)
 
 
-def make_run(version=1):
-    reference_peak = .90 if version == 3 else .30
-    cycles_per_tone = (41, 71, 137) if version == 3 else (21, 41, 71)
-    packets = {"CAP": packet(b"MWC1", "4B6f",
-                             (version, 8, 3, 2, TAU, V_LSB, I_LSB, reference_peak, 1.5, 1))}
+def common_mode_packets():
+    packets = {}
     for stage, duty in enumerate((.46, .54, .46)):
         for half in range(2):
             bus = 23.8 + .03*stage + .04*half
@@ -76,6 +80,15 @@ def make_run(version=1):
                 idx = 4*stage+2*half+grid
                 packets[f"C{idx:02}"] = packet(b"MWK1", "4BH5f",
                         (stage, half, grid, 0, HALF//2, duty, bus, *volts))
+    return packets
+
+
+def make_run(version=1):
+    reference_peak = .90 if version == 3 else .30
+    cycles_per_tone = (41, 71, 137) if version == 3 else (21, 41, 71)
+    packets = common_mode_packets()
+    packets["CAP"] = packet(b"MWC1", "4B6f",
+                            (version, 8, 3, 2, TAU, V_LSB, I_LSB, reference_peak, 1.5, 1))
     for stage, ref in enumerate(REFERENCES):
         for half in range(2):
             for grid in range(2):
@@ -143,6 +156,163 @@ def replay(run):
     with contextlib.redirect_stdout(stream):
         status = host.evaluate(json.loads(json.dumps(run)))
     return status, stream.getvalue()
+
+
+def export_simulated(run):
+    from current_sweep import Status
+    requested = []
+
+    def reply(link, buffer, name):
+        requested.append(name)
+        return bytes.fromhex(run["packets"][name])
+
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory)/"export.json"
+        args = SimpleNamespace(port="simulated", run=False, read=True, output=path, bus_check=False)
+        with (patch.object(host, "open_bench_link", return_value=contextlib.nullcontext(None)),
+              patch.object(host, "read_packet", side_effect=reply),
+              patch("current_sweep.query", return_value=Status(**run["status"])),
+              contextlib.redirect_stdout(io.StringIO())):
+            accepted = host.acquire(args)
+        saved = json.loads(path.read_text(encoding="utf-8"))
+    return accepted, saved, requested
+
+
+def make_resistance_run(resistance=.062):
+    # Model a locked motor on a 20 V bus. Quantize three phase voltages
+    # before Clarke reconstruction. Each record averages 1,024 bounded,
+    # deterministic PWM/noise samples with the same grid as the firmware.
+    refs = (.45, -.45, -.90, .90, .90, -.90, -.45, .45)
+    packets = common_mode_packets()
+    packets["CAP"] = packet(b"MWC1", "4B6f", (4, 8, 0, 2, TAU, V_LSB, I_LSB, .90, 1.5, 1))
+    for stage, ref in enumerate(refs):
+        current = .965*ref + .002*math.cos(stage)
+        for half in range(2):
+            for grid in range(2):
+                offset = .014 + .004*grid - .002*half
+                voltage = resistance*current + offset + .0011*(stage + half/2)
+                measured = 0.0
+                for n in range(HALF//2):
+                    slot = 2*(n % 16) + grid
+                    common = 10.0 + carrier(slot) + .004*math.sin(n*.73)
+                    measured += clarke(terminals(voltage, 0, common))[0]
+                sensed = clarke([round(i / I_LSB)*I_LSB for i in (current, -current/2, -current/2)])[0]
+                idx = 4*stage + 2*half + grid
+                packets[f"R{idx:02}"] = packet(b"MWD1", "4BH3f",
+                        (stage, half, grid, 0, HALF//2, ref, sensed, measured/(HALF//2)))
+    return {"format": "MWC1-crc16-v1", "completed_stages": 11, "packets": packets,
+            "status": {"app": 2, "fault": 0, "sweep": 2, "flags": 5,
+                       "bus_v": 20.0, "progress": 1.0, "detail": 0}}
+
+
+class ResistanceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.reference = make_resistance_run()
+
+    def test_dc_only_replay_measured_current_with_offsets_drift_and_quantization(self):
+        run = self.reference
+        self.assertEqual(len(run["packets"]), 1+12+32)
+        valid, summary = replay(run)
+        self.assertTrue(valid, summary)
+        result = fit(run)
+        self.assertAlmostEqual(result["rs_ohm"], .062, delta=.0015)
+        self.assertGreater(result["rs_spread_ohm"], 0)
+        self.assertGreaterEqual(result["rs_spread_ohm"], abs(result["rs_ohm"]-.062))
+
+    def test_cli_replay_needs_only_resistance_packets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/"dc-only.json"
+            path.write_text(json.dumps(self.reference), encoding="utf-8")
+            result = subprocess.run([sys.executable, "-B", host.__file__, "--replay", str(path)],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+            self.assertIn("Rs", result.stdout)
+
+    def test_finished_firmware_export_reads_eleven_stages(self):
+        capture = self.reference
+        accepted, saved, requested = export_simulated(capture)
+        self.assertTrue(accepted)
+        self.assertEqual(saved["completed_stages"], 11)
+        self.assertEqual(saved["packets"], capture["packets"])
+        self.assertEqual(len(requested), len(capture["packets"]))
+
+    def test_quantization_floor_withholds_weak_result(self):
+        # Roughly 76 mV across the high-current reversal: enough to cross
+        # six voltage codes, but too small for this profile's precision gate.
+        run = make_resistance_run(.044)
+        self.assertFalse(replay(run)[0])
+        self.assertIsNone(fit(run)["rs_ohm"])
+
+    def test_invalid_polarity_asymmetry_and_unsettled_plateau(self):
+        def distort(fields, case):
+            stage, half, grid = fields[:3]
+            if case == "polarity" and fields[5] < 0:
+                fields[6] = abs(fields[6])
+            if case == "asymmetry" and fields[5] < 0:
+                fields[7] += .05*fields[6]
+            if case == "settling" and stage == 4 and half == 0:
+                fields[7] += .040
+        for case in ("polarity", "asymmetry", "settling"):
+            run = copy.deepcopy(self.reference)
+            for n in range(32):
+                revise(run, f"R{n:02}", "4BH3f", lambda fields: distort(fields, case))
+            with self.subTest(case=case):
+                self.assertFalse(replay(run)[0])
+                self.assertIsNone(fit(run)["rs_ohm"])
+
+    def test_old_current_sequence_or_fault_does_not_qualify(self):
+        run = copy.deepcopy(self.reference)
+        for n in range(32):
+            revise(run, f"R{n:02}", "4BH3f", set_field(5, REFERENCES[n//4]))
+        self.assertFalse(replay(run)[0])
+        for status in ({"fault": 1}, {"flags": 7}, {"sweep": 3}):
+            run = copy.deepcopy(self.reference)
+            run["status"].update(status)
+            with self.subTest(status=status):
+                self.assertFalse(replay(run)[0])
+
+    def test_phase_limits_are_bound_to_profile_version(self):
+        for version, threshold in ((4, 1.5), (5, 6.)):
+            with self.subTest(version=version):
+                blob = packet(b"MWC1", "4B6f", (version, 8, 0, 2, TAU, V_LSB, I_LSB, .90, threshold, 1.))
+                profile = host.decode("CAP", bytes.fromhex(blob))
+                self.assertEqual(profile.phase_limit_a, threshold)
+        for version, threshold in ((4, 6.), (5, 1.5), (5, 0.)):
+            blob = packet(b"MWC1", "4B6f", (version, 8, 0, 2, TAU, V_LSB, I_LSB, .90, threshold, 1.))
+            with self.subTest(version=version, threshold=threshold), self.assertRaises(ValueError):
+                host.decode("CAP", bytes.fromhex(blob))
+
+    def test_v5_runs_the_same_resistance_fit_with_the_board_current_trip(self):
+        run = copy.deepcopy(self.reference)
+        run["packets"]["CAP"] = packet(b"MWC1", "4B6f", (5, 8, 0, 2, TAU, V_LSB, I_LSB, .90, 6., 1.))
+        accepted, saved, requested = export_simulated(run)
+        self.assertTrue(accepted)
+        self.assertEqual(len(requested), 45)
+        self.assertEqual(saved["packets"], run["packets"])
+        self.assertTrue(replay(saved)[0])
+        self.assertAlmostEqual(fit(saved)["rs_ohm"], .062, delta=.0015)
+
+    def test_aborted_v5_run_needs_a_complete_bipolar_pair_for_a_provisional_value(self):
+        for completed in (4, 5):
+            run = copy.deepcopy(self.reference)
+            revise(run, "CAP", "4B6f", set_field(0, 5))
+            revise(run, "CAP", "4B6f", set_field(8, 6.))
+            run["completed_stages"] = completed
+            run["status"].update(app=5, fault=6, detail=3, sweep=3, progress=completed/11)
+            for n in range(4*(completed-3), 32):
+                del run["packets"][f"R{n:02}"]
+            with self.subTest(completed=completed):
+                accepted, summary = replay(run)
+                self.assertFalse(accepted)
+                self.assertIn(f"{completed}/11", summary)
+                self.assertNotRegex(summary, r"(?m)^Rs:\s*[\d.]+")
+                if completed == 5:
+                    match = re.search(r"Provisional Rs \(not qualified\): ([\d.]+) mohm", summary)
+                    self.assertIsNotNone(match, summary)
+                    self.assertAlmostEqual(float(match.group(1)), 62., delta=2.)
+                else:
+                    self.assertNotIn("Provisional Rs", summary)
 
 
 class WindingTests(unittest.TestCase):

@@ -12,9 +12,8 @@
 #include <string.h>
 
 enum {
-    WINDING_AC = 2 * M3508_WIND_TONES,
     FIRST_AC = M3508_WIND_CAL + M3508_WIND_DC,
-    STAGES = FIRST_AC + WINDING_AC,
+    STAGES = FIRST_AC + 2 * M3508_WIND_TONES,
     SLOTS = ADC_VOLTAGE_SWEEP_SLOTS,
     STAGE_LENGTH = M3508_WIND_SETTLE + 2 * M3508_WIND_HALF,
     GRID_SAMPLES = M3508_WIND_HALF / 2,
@@ -23,17 +22,25 @@ enum {
 _Static_assert(SLOTS == 32 && M3508_WIND_HALF % SLOTS == 0, "Balanced PWM phase coverage");
 _Static_assert(M3508_WIND_HALF / SLOTS < 255, "Per-slot counts fit a byte");
 _Static_assert(M3508_WIND_SETTLE == M3508_WIND_HALF, "Coherent settling and acquisition periods");
-#ifdef M3508_INDUCTANCE
-/* Odd cycle counts spread the samples at each PWM position around the sine wave. */
-static const unsigned tone_cycles[M3508_WIND_TONES] = {41, 71, 137};
-static const float ac_peak = 0.90f;
-enum { WINDING_PROFILE_VERSION = 3 };
+static const struct {
+    uint8_t version;
+    float peak_ref, dc_refs[M3508_WIND_DC];
+    unsigned tone_cycles[M3508_WIND_MAX_TONES];
+} profile = {
+#ifdef M3508_RESISTANCE
+    .version = 5, .peak_ref = 0.90f,
+    /* Reverse the plateau order on the second pass to balance linear drift. */
+    .dc_refs = {0.45f,-0.45f,-0.90f,0.90f,0.90f,-0.90f,-0.45f,0.45f},
 #else
-static const unsigned tone_cycles[M3508_WIND_TONES] = {21, 41, 71};
-static const float ac_peak = 0.30f;
-enum { WINDING_PROFILE_VERSION = 2 };
+    .dc_refs = {0.16f,-0.16f,-0.32f,0.32f,0.32f,-0.32f,-0.16f,0.16f},
+#ifdef M3508_INDUCTANCE
+    /* Odd counts spread the samples at each PWM position around the sine wave. */
+    .version = 3, .peak_ref = 0.90f, .tone_cycles = {41, 71, 137},
+#else
+    .version = 2, .peak_ref = 0.30f, .tone_cycles = {21, 41, 71},
 #endif
-static const float dc_refs[M3508_WIND_DC] = {0.16f,-0.16f,-0.32f,0.32f,0.32f,-0.32f,-0.16f,0.16f};
+#endif
+};
 static const float voltage_limit = 1.0f;
 static const float two_pi = 6.28318530718f;
 
@@ -45,10 +52,10 @@ typedef struct {
 typedef struct { float current, voltage; } DcSum;
 typedef struct { Complex current[2], terminal[3]; } AcSum;
 typedef struct { float phase[3], bus; unsigned slot; } VoltageSample;
-static Tone tones[M3508_WIND_TONES];
+static Tone tones[M3508_WIND_MAX_TONES];
 static int32_t centroid_delay[SLOTS]; /* Previous voltage bank relative to this current sample. */
 static DcSum dc[M3508_WIND_DC][2][2];
-static AcSum ac[WINDING_AC][2][2];
+static AcSum ac[2 * M3508_WIND_MAX_TONES][2][2];
 static Foc_t foc;
 static uint32_t prior_tick;
 static bool have_tick, have_slot;
@@ -109,10 +116,10 @@ bool CurrentSweep_Begin(float dt, uint32_t tick_hz)
         uint32_t center = Timing_VoltageCenterTicks(t, trigger, 1u);
         centroid_delay[slot] = (int32_t)center-(int32_t)t->control_ticks-(int32_t)t->current_reference_ticks;
     }
-    for (unsigned k=0; k<M3508_WIND_TONES; ++k) {
+    for (unsigned k=0; k!=M3508_WIND_TONES; ++k) {
         Tone *tone = &tones[k];
-        float angle = two_pi*tone_cycles[k]/M3508_WIND_HALF;
-        tone->hz = tone_cycles[k]/(dt*M3508_WIND_HALF);
+        float angle = two_pi*profile.tone_cycles[k]/M3508_WIND_HALF;
+        tone->hz = profile.tone_cycles[k]/(dt*M3508_WIND_HALF);
         tone->step = rotation(angle);
         for (unsigned slot=0; slot<SLOTS; ++slot) {
             int32_t first = centroid_delay[slot]-(int32_t)(t->terminal_rank_ticks/3u);
@@ -123,7 +130,7 @@ bool CurrentSweep_Begin(float dt, uint32_t tick_hz)
         }
     }
     memset(dc, 0, sizeof(dc));
-    memset(ac, 0, sizeof(ac));
+    if (M3508_WIND_TONES) memset(ac, 0, sizeof(ac));
     if (!WindingScale_Reset()) return false;
     reset_coverage();
     memset(&vm_witness, 0, sizeof(vm_witness));
@@ -240,9 +247,9 @@ static void accumulate_ac(AcSum *sum, const Tone *tone, DQ_t current, const Volt
 static DQ_t reference(unsigned step, float slew)
 {
     DQ_t target = {0.0f, 0.0f};
-    if (step < FIRST_AC) target.d = dc_refs[step-M3508_WIND_CAL];
-    else if (step-FIRST_AC < M3508_WIND_TONES) target.d = ac_peak*oscillator.re;
-    else target.q = ac_peak*oscillator.re;
+    if (step < FIRST_AC) target.d = profile.dc_refs[step-M3508_WIND_CAL];
+    else if (step < FIRST_AC+M3508_WIND_TONES) target.d = profile.peak_ref*oscillator.re;
+    else target.q = profile.peak_ref*oscillator.re;
     return (DQ_t){ramp_start.d+(target.d-ramp_start.d)*slew,
                   ramp_start.q+(target.q-ramp_start.q)*slew};
 }
@@ -277,7 +284,7 @@ SweepStep_t CurrentSweep_Step(PhaseCurrent_t current, const AdcFrame_t *frame, P
                             .id_reference_a=last_reference.d, .iq_reference_a=last_reference.q};
         FocOutput_t result;
         if (!FOC_Step(&foc, &input, &result) || result.voltage_limited) return SWEEP_INVALID;
-#ifdef M3508_INDUCTANCE
+#if defined(M3508_INDUCTANCE) || defined(M3508_RESISTANCE)
         /* No voltage feedforward at standstill. The axis PIs clamp before the
          * vector limiter, so a single clipped axis can evade voltage_limited. */
         if (fabsf(result.requested_voltage_v.d)>=voltage_limit ||
@@ -289,7 +296,7 @@ SweepStep_t CurrentSweep_Step(PhaseCurrent_t current, const AdcFrame_t *frame, P
     }
 
     unsigned ac_index = step >= FIRST_AC ? step-FIRST_AC : 0u;
-    const Tone *tone = &tones[ac_index%M3508_WIND_TONES];
+    const Tone *tone = &tones[ac_index%M3508_WIND_MAX_TONES];
     if (position >= M3508_WIND_SETTLE) {
         VoltageSample sample;
         if (!read_voltage(frame, &sample)) return SWEEP_VOLTAGE_INVALID;
@@ -340,10 +347,15 @@ size_t CurrentSweep_Capabilities(uint8_t *dst, size_t capacity)
 {
     if (!dst || capacity < 32u) return 0;
     const BoardTiming_t *t = Board_Timing();
-    const uint8_t tag[8] = {'M','W','C','1',WINDING_PROFILE_VERSION,M3508_WIND_DC,M3508_WIND_TONES,2};
+    const uint8_t tag[8] = {'M','W','C','1',profile.version,M3508_WIND_DC,M3508_WIND_TONES,2};
     const float current_lsb = SAMPLING_ADC_REFERENCE_V/(4095.0f*SAMPLING_SHUNT_OHM*SAMPLING_EFFECTIVE_GAIN);
+#ifdef M3508_RESISTANCE
+    const float trip = MOTOR_PHASE_CURRENT_TRIP_A;
+#else
+    const float trip = 1.5f;
+#endif
     const float data[6] = {t->terminal_filter_tau_s, t->terminal_volts_per_count, current_lsb,
-                           ac_peak, 1.5f, voltage_limit};
+                           profile.peak_ref, trip, voltage_limit};
     memcpy(dst, tag, sizeof(tag));
     memcpy(dst+8, data, sizeof(data));
     return 32u;
@@ -356,7 +368,7 @@ static size_t dc_result(unsigned index, uint8_t *dst, size_t capacity)
     const uint8_t tag[8] = {'M','W','D','1',(uint8_t)plateau,(uint8_t)half,(uint8_t)grid,0};
     const uint16_t count = GRID_SAMPLES;
     const DcSum *sum = &dc[plateau][half][grid];
-    const float data[3] = {dc_refs[plateau], sum->current/GRID_SAMPLES, sum->voltage/GRID_SAMPLES};
+    const float data[3] = {profile.dc_refs[plateau], sum->current/GRID_SAMPLES, sum->voltage/GRID_SAMPLES};
     memcpy(dst, tag, sizeof(tag));
     memcpy(dst+8, &count, sizeof(count));
     memcpy(dst+10, data, sizeof(data));
@@ -378,8 +390,8 @@ size_t CurrentSweep_BenchResult(char kind, unsigned index, uint8_t *dst, size_t 
     if (kind == 'C') return WindingScale_Result(index, index/4u < stage, dst, capacity);
     if (kind == 'R') return dc_result(index, dst, capacity);
     unsigned bin = index/4u, half = index/2u%2u, grid = index%2u;
-    if (kind != 'M' || capacity < 50u || bin >= WINDING_AC || stage <= FIRST_AC+bin) return 0;
-    unsigned axis = bin/M3508_WIND_TONES, tone = bin%M3508_WIND_TONES;
+    if (kind != 'M' || capacity < 50u || FIRST_AC+bin >= STAGES || stage <= FIRST_AC+bin) return 0;
+    unsigned axis = bin/M3508_WIND_MAX_TONES, tone = bin%M3508_WIND_MAX_TONES;
     const AcSum *sum = &ac[bin][half][grid];
     const Complex *p = sum->terminal;
     Complex v[2] = {{alpha(p[0].re,p[1].re,p[2].re),alpha(p[0].im,p[1].im,p[2].im)},
@@ -388,7 +400,7 @@ size_t CurrentSweep_BenchResult(char kind, unsigned index, uint8_t *dst, size_t 
     const float scale = 2.0f/GRID_SAMPLES;
     const uint8_t tag[8] = {'M','W','A','1',(uint8_t)axis,(uint8_t)tone,(uint8_t)half,(uint8_t)grid};
     const uint16_t count = GRID_SAMPLES;
-    const float data[10] = {tones[tone].hz,ac_peak,i[axis].re*scale,i[axis].im*scale,
+    const float data[10] = {tones[tone].hz,profile.peak_ref,i[axis].re*scale,i[axis].im*scale,
                             i[1u-axis].re*scale,i[1u-axis].im*scale,v[axis].re*scale,v[axis].im*scale,
                             v[1u-axis].re*scale,v[1u-axis].im*scale};
     memcpy(dst, tag, sizeof(tag));
