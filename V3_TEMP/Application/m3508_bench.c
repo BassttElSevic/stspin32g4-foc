@@ -9,7 +9,14 @@
 #include <string.h>
 
 enum { AC_BINS=2*M3508_TONES, STAGES=M3508_DC_POINTS+AC_BINS };
-static const unsigned target_hz[M3508_TONES]={15,30,45,60,75,150,225,300,450,700,1100,1800,300,450,700};
+static const unsigned target_hz[M3508_TONES]={
+#ifdef M3508_BANDWIDTH_FINE
+    15,59,66,73,81,88,95,103,110,125,147,300,
+#else
+    15,30,45,60,75,150,225,300,450,700,1100,1800,
+#endif
+    300,450,700
+};
 #ifdef M3508_LOW_SIGNAL
 #define BENCH_CURRENT_SCALE 0.5f
 #else

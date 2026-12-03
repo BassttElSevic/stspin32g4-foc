@@ -94,6 +94,12 @@ $(error M3508_LOW_SIGNAL is only available for the M3508 wideband bench)
 endif
 timing_suffix := $(timing_suffix)-low
 endif
+ifeq ($(M3508_BANDWIDTH_FINE),1)
+ifneq ($(M3508_LOW_SIGNAL),1)
+$(error M3508_BANDWIDTH_FINE requires M3508_LOW_SIGNAL=1 on the wideband bench)
+endif
+timing_suffix := $(timing_suffix)-fine
+endif
 ifeq ($(SWEEP_SWD),1)
 ifneq ($(M3508_BENCH),1)
 $(error SWEEP_SWD requires the M3508 fixed-axis bench profile)
@@ -190,6 +196,9 @@ CPPFLAGS += -DM3508_BENCH
 endif
 ifeq ($(M3508_LOW_SIGNAL),1)
 CPPFLAGS += -DM3508_LOW_SIGNAL
+endif
+ifeq ($(M3508_BANDWIDTH_FINE),1)
+CPPFLAGS += -DM3508_BANDWIDTH_FINE
 endif
 ifeq ($(SWEEP_SWD),1)
 CPPFLAGS += -DSWEEP_SWD
