@@ -108,8 +108,8 @@ def axis_index(axis):
 def impedance_matrix(alpha, beta, profile):
     f = alpha.hz
     require(f > 0 and math.isclose(f, beta.hz, rel_tol=1e-5), "paired excitations have mismatched frequencies")
-    require(math.isclose(alpha.reference, 0.30, abs_tol=0.001) and
-            math.isclose(beta.reference, 0.30, abs_tol=0.001), "unexpected AC excitation amplitude")
+    require(all(math.isclose(r.reference, profile.peak_ref_a, abs_tol=0.001) for r in (alpha, beta)),
+            f"AC excitation amplitude disagrees with the profile ({profile.peak_ref_a:.3f} A peak)")
     # Columns correspond to independent excitations, rows to measured axes.
     a, b = alpha.current, beta.cross
     c, d = alpha.cross, beta.current

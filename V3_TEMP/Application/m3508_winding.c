@@ -23,9 +23,18 @@ enum {
 _Static_assert(SLOTS == 32 && M3508_WIND_HALF % SLOTS == 0, "Balanced PWM phase coverage");
 _Static_assert(M3508_WIND_HALF / SLOTS < 255, "Per-slot counts fit a byte");
 _Static_assert(M3508_WIND_SETTLE == M3508_WIND_HALF, "Coherent settling and acquisition periods");
+#ifdef M3508_INDUCTANCE
+/* Odd cycle counts spread the samples at each PWM position around the sine wave. */
+static const unsigned tone_cycles[M3508_WIND_TONES] = {41, 71, 137};
+static const float ac_peak = 0.90f;
+enum { WINDING_PROFILE_VERSION = 3 };
+#else
 static const unsigned tone_cycles[M3508_WIND_TONES] = {21, 41, 71};
+static const float ac_peak = 0.30f;
+enum { WINDING_PROFILE_VERSION = 2 };
+#endif
 static const float dc_refs[M3508_WIND_DC] = {0.16f,-0.16f,-0.32f,0.32f,0.32f,-0.32f,-0.16f,0.16f};
-static const float ac_peak = 0.30f, voltage_limit = 1.0f;
+static const float voltage_limit = 1.0f;
 static const float two_pi = 6.28318530718f;
 
 typedef struct { float re, im; } Complex;
@@ -268,6 +277,12 @@ SweepStep_t CurrentSweep_Step(PhaseCurrent_t current, const AdcFrame_t *frame, P
                             .id_reference_a=last_reference.d, .iq_reference_a=last_reference.q};
         FocOutput_t result;
         if (!FOC_Step(&foc, &input, &result) || result.voltage_limited) return SWEEP_INVALID;
+#ifdef M3508_INDUCTANCE
+        /* No voltage feedforward at standstill. The axis PIs clamp before the
+         * vector limiter, so a single clipped axis can evade voltage_limited. */
+        if (fabsf(result.requested_voltage_v.d)>=voltage_limit ||
+            fabsf(result.requested_voltage_v.q)>=voltage_limit) return SWEEP_INVALID;
+#endif
         measured = result.current_dq_a;
         float common = step == M3508_WIND_CAL ? (last_calibration_duty-0.5f)*(1.0f-slew) : 0.0f;
         *out = (PwmCommand_t){result.duty.a+common, result.duty.b+common, result.duty.c+common};
@@ -325,7 +340,7 @@ size_t CurrentSweep_Capabilities(uint8_t *dst, size_t capacity)
 {
     if (!dst || capacity < 32u) return 0;
     const BoardTiming_t *t = Board_Timing();
-    const uint8_t tag[8] = {'M','W','C','1',2,M3508_WIND_DC,M3508_WIND_TONES,2};
+    const uint8_t tag[8] = {'M','W','C','1',WINDING_PROFILE_VERSION,M3508_WIND_DC,M3508_WIND_TONES,2};
     const float current_lsb = SAMPLING_ADC_REFERENCE_V/(4095.0f*SAMPLING_SHUNT_OHM*SAMPLING_EFFECTIVE_GAIN);
     const float data[6] = {t->terminal_filter_tau_s, t->terminal_volts_per_count, current_lsb,
                            ac_peak, 1.5f, voltage_limit};

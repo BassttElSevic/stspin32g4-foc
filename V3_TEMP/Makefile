@@ -73,6 +73,12 @@ $(error M3508_WINDING requires the M3508 bench transport)
 endif
 timing_suffix := $(timing_suffix)-winding
 endif
+ifeq ($(M3508_INDUCTANCE),1)
+ifneq ($(M3508_WINDING)-$(SWEEP_CENTERED_CURRENT),1-1)
+$(error M3508_INDUCTANCE requires M3508_WINDING=1 and centered three-shunt current sampling)
+endif
+timing_suffix := $(timing_suffix)-inductance
+endif
 ifeq ($(M3508_LOW_SIGNAL),1)
 ifneq ($(M3508_BENCH)-$(filter 1,$(M3508_WINDING)),1-)
 $(error M3508_LOW_SIGNAL is only available for the M3508 wideband bench)
@@ -181,6 +187,9 @@ CPPFLAGS += -DSWEEP_SWD
 endif
 ifeq ($(M3508_WINDING),1)
 CPPFLAGS += -DM3508_WINDING
+endif
+ifeq ($(M3508_INDUCTANCE),1)
+CPPFLAGS += -DM3508_INDUCTANCE
 endif
 endif
 ifeq ($(SIX_STEP_JOG),1)

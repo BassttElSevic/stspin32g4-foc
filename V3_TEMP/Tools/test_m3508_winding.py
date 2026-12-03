@@ -61,8 +61,11 @@ def carrier(slot):
     return 1.2*math.cos(angle) + 0.15*math.sin(3*angle)
 
 
-def make_run():
-    packets = {"CAP": packet(b"MWC1", "4B6f", (1, 8, 3, 2, TAU, V_LSB, I_LSB, .30, 1.5, 1))}
+def make_run(version=1):
+    reference_peak = .90 if version == 3 else .30
+    cycles_per_tone = (41, 71, 137) if version == 3 else (21, 41, 71)
+    packets = {"CAP": packet(b"MWC1", "4B6f",
+                             (version, 8, 3, 2, TAU, V_LSB, I_LSB, reference_peak, 1.5, 1))}
     for stage, duty in enumerate((.46, .54, .46)):
         for half in range(2):
             bus = 23.8 + .03*stage + .04*half
@@ -83,10 +86,11 @@ def make_run():
                 packets[f"R{idx:02}"] = packet(b"MWD1", "4BH3f",
                         (stage, half, grid, 0, HALF//2, ref, shunts(ref, 0)[0], sum(volts)/len(volts)))
     for axis in range(2):
-        for tone, cycles in enumerate((21, 41, 71)):
+        for tone, cycles in enumerate(cycles_per_tone):
             freq = FS*cycles/HALF
             jw = 1j*math.tau*freq
             i1, i2 = ((.21-.03j, .035+.015j), (.034-.021j, .20-.04j))[axis]
+            i1, i2 = i1*(reference_peak/.30), i2*(reference_peak/.30)
             u = ((RESISTANCE+jw*LAA)*i1 + jw*LAB*i2)/(1+jw*TAU)
             v = (jw*LAB*i1 + (RESISTANCE+jw*LBB)*i2)/(1+jw*TAU)
             for half in range(2):
@@ -108,7 +112,7 @@ def make_run():
                         fields.extend((phasor.real, phasor.imag))
                     index = 4*(3*axis+tone)+2*half+grid
                     packets[f"M{index:02}"] = packet(b"MWA1", "4BH10f",
-                            (axis, tone, half, grid, HALF//2, freq, .30, *fields))
+                            (axis, tone, half, grid, HALF//2, freq, reference_peak, *fields))
     return {"format": "MWC1-crc16-v1", "completed_stages": 17, "packets": packets,
             "status": {"app": 2, "fault": 0, "sweep": 2, "flags": 5,
                        "bus_v": 24.0, "progress": 1.0, "detail": 0}}
@@ -119,6 +123,12 @@ def revise(run, name, fmt, change):
     values = list(struct.unpack("<"+fmt, raw[4:-2]))
     change(values)
     run["packets"][name] = packet(raw[:4], fmt, values)
+
+
+def set_field(index, value):
+    def replace(fields):
+        fields[index] = value
+    return replace
 
 
 def fit(run):
@@ -173,6 +183,40 @@ class WindingTests(unittest.TestCase):
         self.run_data["packets"]["M08"] = self.reference["packets"]["M09"]
         with self.assertRaisesRegex(ValueError, "axis|grid"):
             replay(self.run_data)
+
+    def test_profile_version_matches_amplitude_before_acquisition(self):
+        for version, false_peak in ((1, .90), (2, .90), (3, .30), (4, .90)):
+            data = packet(b"MWC1", "4B6f", (version, 8, 3, 2, TAU, V_LSB, I_LSB, false_peak, 1.5, 1))
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, "Unsupported"):
+                host.decode("CAP", bytes.fromhex(data))
+
+    def test_v3_inductance_only_and_record_consistency(self):
+        run = make_run(3)
+        for n in range(32):
+            revise(run, f"R{n:02}", "4BH3f", set_field(-1, 0.0))
+        valid, summary = replay(run)
+        self.assertTrue(valid, summary)
+        self.assertIn("Rs: no qualified estimate", summary)
+        result = fit(run)
+        for key, truth in (("l_alpha_h", LAA), ("l_beta_h", LBB)):
+            self.assertAlmostEqual(result[key], truth, delta=.02*truth)
+        # Corrupt one alpha half/grid and one beta half/grid at two distinct
+        # tones. Each bad tone must be excluded even with a valid packet CRC.
+        for name in ("M02", "M19"):
+            revise(run, name, "4BH10f", set_field(6, .30))
+        valid, summary = replay(run)
+        self.assertFalse(valid)
+        self.assertEqual(summary.count("amplitude disagrees with the profile"), 2)
+        self.assertIn("L_beta: no qualified estimate", summary)
+
+    def test_v2_still_requires_dc_and_ac(self):
+        revise(self.run_data, "CAP", "4B6f", set_field(0, 2))
+        self.assertTrue(replay(self.run_data)[0])
+        for n in range(32):
+            revise(self.run_data, f"R{n:02}", "4BH3f", set_field(-1, 0.0))
+        valid, summary = replay(self.run_data)
+        self.assertFalse(valid)
+        self.assertIn("Rs: no qualified estimate", summary)
 
     def test_weak_terminal_voltage_does_not_discard_dc(self):
         def attenuate(r):

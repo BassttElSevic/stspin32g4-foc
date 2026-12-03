@@ -106,9 +106,10 @@ def decode(name, packet):
         return fields
     if name == "CAP":
         p = Profile(*fields)
-        if (p.version not in (1, 2) or p[1:4] != (8, 3, 2) or not 0 < p.tau_s < .001
+        expected_peak = .90 if p.version == 3 else .30
+        if (p.version not in (1, 2, 3) or p[1:4] != (8, 3, 2) or not 0 < p.tau_s < .001
                 or not 0 < p.current_lsb_a < .05 or not 0 < p.terminal_lsb_v < .04
-                or not .295 < p.peak_ref_a < .305 or p.phase_limit_a != 1.5 or p.voltage_limit_v != 1):
+                or abs(p.peak_ref_a-expected_peak) >= .005 or p.phase_limit_a != 1.5 or p.voltage_limit_v != 1):
             raise ValueError("Unsupported winding firmware/profile")
         return p
     stage, subset = divmod(int(name[1:]), 4)
@@ -224,7 +225,8 @@ def evaluate(run):
         return False
     result = analyze(rows["R"], rows["M"], profile)
     print(format_result(result))
-    return all(result[k] is not None for k in ("rs_ohm", "l_alpha_h", "l_beta_h"))
+    required = ("l_alpha_h", "l_beta_h") if profile.version == 3 else ("rs_ohm", "l_alpha_h", "l_beta_h")
+    return all(result[k] is not None for k in required)
 
 
 def adc_state(port):
@@ -283,8 +285,10 @@ def acquire(args):
         buffer = bytearray()
         packets = {"CAP": read_packet(link, buffer, "CAP").hex()}
         profile = decode("CAP", bytes.fromhex(packets["CAP"]))
-        if (args.run or args.bus_check) and profile.version != 2:
-            raise RuntimeError("This action requires winding v2 with a fixed bus-protection aperture")
+        if (args.run or args.bus_check) and profile.version == 1:
+            raise RuntimeError("This action requires winding v2 or v3 with a fixed bus-protection aperture")
+        print(f"Winding v{profile.version}, AC reference {profile.peak_ref_a:.2f} A peak, "
+              f"phase trip {profile.phase_limit_a:.2f} A, voltage limit {profile.voltage_limit_v:.2f} V")
         state = query(link, buffer)
         report(state)
         if state.fault:
@@ -319,7 +323,7 @@ def acquire(args):
                      **source, completed_stages=stages, status=state._asdict(), packets=packets)
         if state.fault:
             saved["adc"] = adc_state(link)
-            if profile.version == 2:
+            if profile.version in (2, 3):
                 evidence = read_packet(link, buffer, "E00")
                 saved["packets"]["E00"] = evidence.hex()
                 saved["fault_evidence"] = dict(zip(("reason","stage","slot","reserved","position",
