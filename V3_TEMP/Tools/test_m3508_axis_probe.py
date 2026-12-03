@@ -27,10 +27,11 @@ def packet(fmt, *values):
 
 
 def capture(angles=(24,)*4, inductances=(25e-6, 95e-6), weak=1., mutual_skew=0,
-            weak_grid=False):
-    p = {"CAP": packet("<4s4B4H6f", b"AXC1", 1, 8, 2, 2, 512, 2048, 35, 128,
-                       F, .12, 1.5, TAU, VLSB, ILSB)}
-    w = math.tau*F
+            weak_grid=False, cycles=35, drive_v=.12):
+    frequency = F*cycles/35
+    p = {"CAP": packet("<4s4B4H6f", b"AXC1", 1, 8, 2, 2, 512, 2048, cycles, 128,
+                       frequency, drive_v, 1.5, TAU, VLSB, ILSB)}
+    w = math.tau*frequency
     for stage, axis in enumerate(DRIVES):
         small, large = inductances
         cs, sn = math.cos(math.radians(angles[stage//2])), math.sin(math.radians(angles[stage//2]))
@@ -42,7 +43,7 @@ def capture(angles=(24,)*4, inductances=(25e-6, 95e-6), weak=1., mutual_skew=0,
         for half in range(2):
             for grid in range(2):
                 # Phases need not match across the independent axis probes.
-                amp = .12*weak*cmath.exp(1j*(stage*.19+half*.07))
+                amp = drive_v*weak*cmath.exp(1j*(stage*.19+half*.07))
                 if weak_grid and grid:
                     amp *= .01
                 va, vb = (amp, .01*amp) if axis == 0 else (.02*amp, amp)
@@ -56,6 +57,26 @@ def capture(angles=(24,)*4, inductances=(25e-6, 95e-6), weak=1., mutual_skew=0,
 
 
 class AxisProbeTest(unittest.TestCase):
+    def test_all_six_profiles_replay_measured_frequency(self):
+        for cycles in (21, 35, 55):
+            for volts in (.12, .18):
+                with self.subTest(cycles=cycles, volts=volts):
+                    result = probe.analyze(capture(cycles=cycles, drive_v=volts))
+                    self.assertEqual(result["cycles_per_half"], cycles)
+                    self.assertAlmostEqual(result["drive_v"], volts)
+                    self.assertAlmostEqual(result["hz"], F*cycles/35, places=3)
+                    self.assertAlmostEqual(result["fitted_line_deg"], 24, places=4)
+                    self.assertAlmostEqual(result["low_h"]*1e6, 25, places=3)
+                    self.assertAlmostEqual(result["high_h"]*1e6, 95, places=3)
+
+    def test_reject_mislabeled_frequency_and_unsupported_axes_profile(self):
+        for cycles, hz, volts in ((21, F, .12), (55, F, .18), (35, .85*F, .12),
+                                  (33, F*33/35, .18), (21, F*21/35, .15)):
+            with self.subTest(cycles=cycles, hz=hz, volts=volts), self.assertRaises(ValueError):
+                raw = packet("<4s4B4H6f", b"AXC1", 1, 8, 2, 2, 512, 2048, cycles, 128,
+                             hz, volts, 1.5, TAU, VLSB, ILSB)
+                probe.decode("CAP", bytes.fromhex(raw))
+
     def test_resolved_rotated(self):
         for angle in (24, 155, 88, 0):
             result = probe.analyze(capture(angles=(angle,)*4))

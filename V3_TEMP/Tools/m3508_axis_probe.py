@@ -27,6 +27,7 @@ class Profile(NamedTuple):
     tau_s: float
     terminal_lsb_v: float
     current_lsb_a: float
+    cycles_per_half: int = 35
 
 
 class Point(NamedTuple):
@@ -43,10 +44,14 @@ def decode(name, packet):
     if not all(map(math.isfinite, fields)):
         raise ValueError(f"{name}: non-finite field")
     if name == "CAP":
-        if tag != b"AXC1" or tuple(fields[:8]) != (1, 8, 2, 2, 512, 2048, 35, 128):
+        cycles = fields[6]
+        if (tag != b"AXC1" or tuple(fields[:6]) != (1, 8, 2, 2, 512, 2048)
+                or cycles not in (21, 35, 55) or fields[7] != 128):
             raise ValueError("Firmware is not the supported eight-stage AXC1 profile")
-        p = Profile(*fields[8:])
-        if not (1000 <= p.hz <= 1050 and math.isclose(p.drive_v, .12, abs_tol=1e-6)
+        p = Profile(*fields[8:], cycles)
+        control_hz = p.hz*fields[4]/cycles
+        if not (14_600 <= control_hz <= 15_400
+                and any(math.isclose(p.drive_v, v, abs_tol=1e-6) for v in (.12, .18))
                 and p.trip_a == 1.5 and 40e-6 <= p.tau_s <= 45e-6
                 and .0085 <= p.terminal_lsb_v <= .0092 and .0051 <= p.current_lsb_a <= .0056):
             raise ValueError("Unexpected AXC1 timing, excitation, protection or R010 ADC scale")
@@ -142,7 +147,8 @@ def infer(profile, points):
                            low_h=mid-abs(shape)/2, high_h=mid+abs(shape)/2)
         pairs.append(summary)
     data = dict(resolved=False, angle_deg=None, fitted_line_deg=None, angle_scale_deg=None,
-                reasons=issues, hz=profile.hz, estimates=len(fits), pairs=pairs,
+                reasons=issues, hz=profile.hz, cycles_per_half=profile.cycles_per_half,
+                drive_v=profile.drive_v, estimates=len(fits), pairs=pairs,
                 max_cross_pair_disagreement_deg=maximum_line_difference(
                     all_pairs([p["fitted_line_deg"] for p in pairs])),
                 max_grid_disagreement_deg=max(grid_diffs, default=None),

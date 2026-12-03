@@ -80,7 +80,21 @@ endif
 ifneq ($(filter 1,$(M3508_WINDING) $(M3508_LOW_SIGNAL)),)
 $(error Select the axis probe separately from winding or current-loop measurements)
 endif
+AXIS_PROBE_CYCLES ?= 35
+AXIS_PROBE_MV ?= 120
+ifneq ($(words $(AXIS_PROBE_CYCLES) $(AXIS_PROBE_MV)),2)
+$(error Select one AXIS_PROBE_CYCLES value and one AXIS_PROBE_MV value)
+endif
+ifeq ($(filter 21 35 55,$(AXIS_PROBE_CYCLES)),)
+$(error AXIS_PROBE_CYCLES must be 21, 35 or 55 cycles per half-window)
+endif
+ifeq ($(filter 120 180,$(AXIS_PROBE_MV)),)
+$(error AXIS_PROBE_MV must be 120 or 180 mV peak)
+endif
 timing_suffix := $(timing_suffix)-axisprobe
+ifneq ($(AXIS_PROBE_CYCLES)-$(AXIS_PROBE_MV),35-120)
+timing_suffix := $(timing_suffix)-c$(AXIS_PROBE_CYCLES)-$(AXIS_PROBE_MV)mv
+endif
 endif
 ifeq ($(M3508_INDUCTANCE),1)
 ifneq ($(M3508_WINDING)-$(SWEEP_CENTERED_CURRENT),1-1)
@@ -245,6 +259,7 @@ endif
 ifeq ($(M3508_AXIS_PROBE),1)
 # Reuse the winding bench's rotating terminal ADC bank and fixed bus protection.
 CPPFLAGS += -DM3508_AXIS_PROBE -DM3508_WINDING
+CPPFLAGS += -DAXIS_PROBE_CYCLES=$(AXIS_PROBE_CYCLES) -DAXIS_PROBE_MV=$(AXIS_PROBE_MV)
 endif
 ifeq ($(M3508_INDUCTANCE),1)
 CPPFLAGS += -DM3508_INDUCTANCE

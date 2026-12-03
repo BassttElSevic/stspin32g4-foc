@@ -8,11 +8,17 @@
 #include "winding_measurement.h"
 #include <string.h>
 
+#ifndef AXIS_PROBE_MV
+#define AXIS_PROBE_MV 120
+#endif
 enum { RAMP_FRAMES=256, GRID_COUNT=AXIS_HALF/2 };
+_Static_assert(AXIS_CYCLES == 21 || AXIS_CYCLES == 35 || AXIS_CYCLES == 55,
+               "Select a supported carrier cycle count");
+_Static_assert(AXIS_PROBE_MV == 120 || AXIS_PROBE_MV == 180, "Select a supported peak voltage");
 _Static_assert(AXIS_HALF % SLOTS == 0 && AXIS_HALF/SLOTS < 255 && AXIS_CYCLES % 2 == 1,
                "Each PWM slot gets a balanced set of carrier phases");
 _Static_assert(AXIS_NEUTRAL + RAMP_FRAMES < AXIS_HALF, "Settle before opening the window");
-static const float peak_v = 0.12f;
+static const float peak_v = AXIS_PROBE_MV / 1000.0f;
 static Tone tone;
 static Complex oscillator;
 static AcSum data[AXIS_STAGES][2][2];
@@ -42,7 +48,9 @@ bool CurrentSweep_Begin(float dt, uint32_t tick_hz)
     if (!t || !WindingAdc_GridValid(t) || !tick_hz || tick_hz!=t->tick_hz ||
         !(dt>0.0f) || !isfinite(dt)) return false;
     const float hz = AXIS_CYCLES/(dt*AXIS_HALF);
-    if (!(hz>=900.0f && hz<=1100.0f)) return false;
+    /* All carriers use the same control clock as the 35-cycle 900–1100 Hz profile. */
+    const float frequency_scale = AXIS_CYCLES/35.0f;
+    if (!(hz>=900.0f*frequency_scale && hz<=1100.0f*frequency_scale)) return false;
     WindingVoltage_Reset(t, AXIS_HALF);
     WindingVoltage_PrepareTone(&tone, AXIS_CYCLES, AXIS_HALF, dt);
     memset(data, 0, sizeof(data));
