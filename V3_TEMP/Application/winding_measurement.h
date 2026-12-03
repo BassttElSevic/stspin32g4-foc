@@ -42,6 +42,9 @@ void WindingVoltage_PrepareTone(Tone *tone, unsigned cycles, unsigned half_frame
 bool WindingVoltage_CheckBus(const AdcFrame_t *frame, unsigned stage, unsigned position);
 bool WindingVoltage_FrameReady(const AdcFrame_t *frame, unsigned stage, unsigned position);
 bool WindingVoltage_Read(const AdcFrame_t *frame, VoltageSample *sample);
+#ifdef M3508_AXIS_PROBE
+bool WindingVoltage_PeekCoast(const AdcFrame_t *frame, uint16_t phase[3], uint32_t *center_tick);
+#endif
 bool WindingVoltage_NextWindow(bool require_full, bool next_stage);
 size_t WindingVoltage_FaultRecord(unsigned index, uint8_t *dst, size_t capacity);
 

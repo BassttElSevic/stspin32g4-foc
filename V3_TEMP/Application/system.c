@@ -25,6 +25,11 @@
 #include "control_timing.h"
 #ifdef CURRENT_SWEEP
 #include "current_sweep.h"
+#ifdef M3508_AXIS_PROBE
+#include "axis_placement.h"
+#include "axis_coast_voltage.h"
+#include "encoder.h"
+#endif
 #endif
 #ifdef M3508_BENCH
 #include "stm32g4xx.h"
@@ -222,6 +227,10 @@ enum { SWEEP_FRESH,SWEEP_RUNNING,SWEEP_FINISHED,SWEEP_ABORTED };
 static volatile uint8_t sweep_stage;
 static volatile uint32_t sweep_start_tick,sweep_keep_tick,sweep_sample_tick;
 static uint32_t sweep_limit_ticks;
+#ifdef M3508_AXIS_PROBE
+static volatile bool placement_field,placement_coast;
+static volatile uint32_t placement_release_tick,prepare_start_tick;
+#endif
 #ifndef M3508_BENCH
 static unsigned next_bin;
 #endif
@@ -264,6 +273,12 @@ static void send_bench_reply(uint8_t *reply,size_t length,size_t capacity)
 
 static void sweep_request(const char *command)
 {
+#ifdef M3508_AXIS_PROBE
+    int placement_index=AxisPlacement_CommandIndex(command);
+    bool start_requested=!strcmp(command,"SWP") || placement_index>=0;
+#else
+    bool start_requested=!strcmp(command,"SWP");
+#endif
     if (!strcmp(command,"?")) {
         uint8_t reply[20]={'S','W','P','1'};
         uint32_t detail;
@@ -279,7 +294,12 @@ static void sweep_request(const char *command)
         memcpy(reply+16,&detail,4);
         Board_ExitCritical(key);
         (void)test_reply(reply,sizeof(reply));
-    } else if (!strcmp(command,"SWP") && sweep_ready()) {
+    } else if (start_requested && sweep_ready()) {
+#ifdef M3508_AXIS_PROBE
+        if (placement_index>=0 && !AxisPlacement_Begin((unsigned)placement_index,command[0]=='T',
+                                                       timing.sample_period_s)) return;
+        if (placement_index>=0) AxisCoast_Prepare(&timing);
+#endif
         if (!CurrentSweep_Begin(timing.sample_period_s,timing.tick_hz)) return;
         uint32_t key=Board_EnterCritical();
         AppRequests_t r;App_ConsumeRequests(&r);
@@ -287,8 +307,14 @@ static void sweep_request(const char *command)
             sweep_start_tick=Board_NowTicks();
             sweep_keep_tick=sweep_start_tick;
             /* Includes bridge preparation, IRQ jitter, and the final shutdown. */
-            sweep_limit_ticks=(uint32_t)((CURRENT_SWEEP_DRIVE_SAMPLES*timing.sample_period_s+
-                                          0.35f)*timing.tick_hz);
+            float limit_s=CURRENT_SWEEP_DRIVE_SAMPLES*timing.sample_period_s+0.35f;
+#ifdef M3508_AXIS_PROBE
+            placement_field=placement_index>=0;
+            placement_coast=false;
+            prepare_start_tick=sweep_start_tick;
+            if (placement_field) limit_s+=AxisPlacement_Allowance();
+#endif
+            sweep_limit_ticks=(uint32_t)(limit_s*timing.tick_hz);
             sweep_stage=SWEEP_RUNNING;
             App_ControlStarted();
         } else {
@@ -302,6 +328,24 @@ static void sweep_request(const char *command)
     } else if (!strcmp(command,"STOP") && sweep_stage==SWEEP_RUNNING) {
         end_sweep(false);
 #ifdef M3508_BENCH
+#ifdef M3508_AXIS_PROBE
+    } else if (!strcmp(command,"ENC") && sweep_stage!=SWEEP_RUNNING && Pwm_BridgeIsOff()) {
+        uint8_t reply[32];
+        size_t n=Encoder_ProbeRecord(reply,sizeof(reply));
+        send_bench_reply(reply,n,sizeof(reply));
+    } else if (!strcmp(command,"PRM") && (sweep_stage==SWEEP_FINISHED || sweep_stage==SWEEP_ABORTED) &&
+               Pwm_BridgeIsOff()) {
+        uint8_t reply[48];
+        size_t n=AxisPlacement_Record(reply,sizeof(reply));
+        send_bench_reply(reply,n,sizeof(reply));
+    } else if (command[0]=='Q' && strlen(command)==3u && command[1]>='0' && command[1]<='9' &&
+               command[2]>='0' && command[2]<='9' && Pwm_BridgeIsOff() &&
+               (sweep_stage==SWEEP_FINISHED || sweep_stage==SWEEP_ABORTED)) {
+        unsigned index=10u*(unsigned)(command[1]-'0')+(unsigned)(command[2]-'0');
+        uint8_t reply[64];
+        size_t n=AxisCoast_Record(index,reply,sizeof(reply));
+        send_bench_reply(reply,n,sizeof(reply));
+#endif
     } else if (!strcmp(command,"RST") && sweep_stage!=SWEEP_RUNNING && Pwm_BridgeIsOff()
 #ifdef M3508_WINDING
                && !WindingBus_Active()
@@ -341,6 +385,13 @@ static void sweep_request(const char *command)
             command[2]<'0' || command[2]>'9') return;
         unsigned index=10u*(unsigned)(command[1]-'0')+(unsigned)(command[2]-'0');
         uint8_t reply[64];
+#ifdef M3508_AXIS_PROBE
+        if (command[0]=='C' && index==32u) {
+            size_t n=CurrentSweep_AxisCalibration(&motor.current_sensing,reply,sizeof(reply));
+            send_bench_reply(reply,n,sizeof(reply));
+            return;
+        }
+#endif
         size_t n=CurrentSweep_BenchResult(command[0],index,reply,sizeof(reply));
         send_bench_reply(reply,n,sizeof(reply));
 #else
@@ -372,15 +423,35 @@ static void sweep_medium(void)
      * preempting fresh ADC sample may have a timestamp later than a cached now. */
     uint32_t last_sample=sweep_sample_tick;
     now=Board_NowTicks();
-    if (now-last_sample>=timing.tick_hz/200u || now-sweep_start_tick>=sweep_limit_ticks ||
-        (!App_OutputsEnabled() && now-sweep_start_tick>=timing.tick_hz/5u)) {
+    if (now-last_sample>=timing.tick_hz/200u || now-sweep_start_tick>=sweep_limit_ticks) {
         App_LatchFault(APP_FAULT_TIMEOUT,PLATFORM_TIMEOUT);end_sweep(false);return;
     }
     if (!gate_status_fresh()) { App_LatchFault(APP_FAULT_GATE,2);end_sweep(false);return; }
     uint32_t key=Board_EnterCritical();
+    /* The final ADC frame can finish the sweep while the medium task is running. */
+    if (sweep_stage!=SWEEP_RUNNING || !App_CanContinueControl()) {
+        Board_ExitCritical(key);
+        return;
+    }
+    uint32_t prepare_tick=sweep_start_tick;
+#ifdef M3508_AXIS_PROBE
+    now=Board_NowTicks();
+    if (placement_coast) {
+        if (now-placement_release_tick<(timing.tick_hz/1000u)*AXIS_PLACEMENT_COAST_MS) {
+            Board_ExitCritical(key);
+            return;
+        }
+        placement_coast=false;
+        prepare_start_tick=now;
+    }
+    prepare_tick=prepare_start_tick;
+#endif
+    if (!App_OutputsEnabled() && now-prepare_tick>=timing.tick_hz/5u) {
+        Board_ExitCritical(key);
+        App_LatchFault(APP_FAULT_TIMEOUT,PLATFORM_TIMEOUT);end_sweep(false);return;
+    }
     PlatformStatus_t status=PLATFORM_OK;
-    if (sweep_stage==SWEEP_RUNNING && App_CanContinueControl() && !App_OutputsEnabled())
-        status=Pwm_Prepare();
+    if (!App_OutputsEnabled()) status=Pwm_Prepare();
     Board_ExitCritical(key);
     if (status!=PLATFORM_OK && status!=PLATFORM_BUSY) {
         App_LatchFault(APP_FAULT_PWM,status);
@@ -431,7 +502,24 @@ static void sweep_frame(const CurrentADCData_t *raw,const AdcFrame_t *frame)
     App_ConfirmOutputsReady();
     PwmCommand_t duty;
 #ifdef M3508_BENCH
+#ifdef M3508_AXIS_PROBE
+    SweepStep_t step;
+    if (placement_field) {
+        step=AxisPlacement_Step(current,frame,&duty);
+        if (step==SWEEP_COMPLETE) {
+            Pwm_Disable();
+            App_ConfirmOutputsDisabled();
+            placement_release_tick=Board_NowTicks();
+            placement_coast=true;
+            placement_field=false;
+            return;
+        }
+    } else {
+        step=CurrentSweep_Step(current,frame,&duty);
+    }
+#else
     SweepStep_t step=CurrentSweep_Step(current,frame,&duty);
+#endif
 #else
     SweepStep_t step=CurrentSweep_Step(current,frame->bus_voltage_v,frame->reference_tick,
                                        frame->next_latch_tick,&duty);
@@ -642,6 +730,10 @@ static void process_frame(const AdcFrame_t *frame)
     }
 #ifdef M3508_WINDING
     if (!winding_bus_ok) {App_LatchFault(APP_FAULT_CONTROL,MC_PHASE_VOLTAGE_INVALID);return;}
+#endif
+#ifdef M3508_AXIS_PROBE
+    if (sweep_stage==SWEEP_RUNNING && placement_coast && Pwm_BridgeIsOff())
+        AxisCoast_Sample(frame,placement_release_tick);
 #endif
     CurrentADCData_t raw={.valid_channel_mask=frame->valid_rank_mask>>1,.sequence=frame->frame_seq,
                           .sampling_window_valid=true};

@@ -11,6 +11,7 @@ from pathlib import Path
 from statistics import median
 from typing import NamedTuple
 
+import axis_probe_diagnostics as diagnostics
 from winding_fit import InvalidMeasurement, require, solve_terminal_impedance
 
 
@@ -212,17 +213,41 @@ def analyze(run):
         raise ValueError("missing or unexpected raw probe packets")
     points = [decode(name, bytes.fromhex(packets[name])) for name in names]
     report = infer(p, points)
+    if "aperture_packets" in run:
+        report["apertures"], paired = diagnostics.reconstruct(run["aperture_packets"], points, AXES, p.hz)
+        # Keep the firmware's centered-current fit at the top level for direct
+        # comparison. Both fits use the same measured terminal voltage.
+        differential = report["simultaneous_current_fit"] = infer(p, paired)
+        if run["status"]["sweep"] != 2 or run.get("sweep_error"):
+            differential.update(resolved=False, angle_deg=None, angle_scale_deg=None)
+            differential["reasons"].insert(0, run.get("sweep_error") or f"aborted after {stages}/8 stages")
+    if "placement_packet" in run:
+        report["placement"] = diagnostics.placement(bytes.fromhex(run["placement_packet"]))
+    if "encoder_packets" in run:
+        report["encoder"] = {when: diagnostics.encoder(bytes.fromhex(raw))
+                             for when, raw in run["encoder_packets"].items()}
+    if "coast_packets" in run:
+        report["coast"] = diagnostics.coast_record(run["coast_packets"])
+    if "requested_sector" in run and run["status"]["sweep"] == 2:
+        place = report.get("placement", {})
+        if (not place.get("completed") or place.get("command_sector") != run["requested_sector"] or
+                place.get("mode") != run.get("placement_mode", "fixed")):
+            raise ValueError("completed placement capture lacks matching board metadata")
     if run["status"]["sweep"] != 2 or run.get("sweep_error"):
         report.update(resolved=False, angle_deg=None, angle_scale_deg=None)
         report["reasons"].insert(0, run.get("sweep_error") or f"aborted after {stages}/8 stages")
     return report
 
 
-def read_packet(link, name):
+def wire_packet(link, name):
     if link.in_waiting:
         raise RuntimeError("unexpected pending data in ST-LINK mailbox")
     link.send_command(name)
-    data = link.read(link.in_waiting)
+    return link.read(link.in_waiting)
+
+
+def read_packet(link, name):
+    data = wire_packet(link, name)
     decode(name, data)
     return data.hex()
 
@@ -241,21 +266,61 @@ def acquire(args):
         saved = dict(format=FORMAT, acquired=datetime.now().astimezone().isoformat(),
                      stlink_elf=str(args.stlink.resolve()), initial_status=initial._asdict(),
                      packets=packets)
+        approach = getattr(args, "approach_sector", None)
+        sector = getattr(args, "place_sector", None) if approach is None else approach
+        start_command = "SWP"
+        if sector is not None:
+            if not args.run or sector not in range(12):
+                raise ValueError("placement requires a single run and a sector from 0 to 11")
+            saved["requested_sector"] = sector
+            saved["placement_mode"] = "fixed" if approach is None else "approach"
+            start_command = f"{'P' if approach is None else 'T'}{sector:02d}"
         with args.output.open("x", encoding="utf-8") as out:
             try:
                 if args.run:
                     if initial.sweep != 0:
                         raise RuntimeError("--run needs a fresh AXC1 image in IDLE")
+                    if initial.flags == 5 and initial.app == 2 and not initial.fault:
+                        enc = wire_packet(link, "ENC")
+                        if enc:
+                            saved["encoder_packets"] = {"before": enc.hex()}
+                            diagnostics.encoder(enc)
                     try:
-                        sweep(link, buffer, initial)
+                        sweep(link, buffer, initial, start_command)
                     except RuntimeError as exc:
                         saved["sweep_error"] = str(exc)
                 status = query(link, buffer)._asdict()
                 saved["status"] = status
                 stages = completed_stages(status)
+                enc = wire_packet(link, "ENC")
+                if enc:
+                    saved.setdefault("encoder_packets", {})["after"] = enc.hex()
+                    diagnostics.encoder(enc)
                 for i in range(4*stages):
                     name = f"M{i:02d}"
                     packets[name] = read_packet(link, name)
+                placement = wire_packet(link, "PRM")
+                if placement:
+                    saved["placement_packet"] = placement.hex()
+                    diagnostics.placement(placement)
+                    header = wire_packet(link, "Q00")
+                    if header:
+                        coast = saved["coast_packets"] = {"Q00": header.hex()}
+                        pages, _, _ = diagnostics.coast_header(header)
+                        for page in range(1, pages+1):
+                            name = f"Q{page:02d}"
+                            coast[name] = wire_packet(link, name).hex()
+                        diagnostics.coast_record(coast)
+                scale = wire_packet(link, "C32")
+                if scale:
+                    aperture = saved["aperture_packets"] = {"C32": scale.hex()}
+                    diagnostics.calibration(scale)
+                    for i in range(4*stages):
+                        for prefix in "RC":
+                            name = f"{prefix}{i:02d}"
+                            data = wire_packet(link, name)
+                            aperture[name] = data.hex()
+                            diagnostics.channel(data, i, AXES, prefix == "R")
                 if status["fault"]:
                     saved["fault_voltage_packet_hex"] = read_winding_packet(link, buffer, "E00").hex()
                     saved["adc"] = adc_state(link)
@@ -278,10 +343,24 @@ def main(argv=None):
     action.add_argument("--run", action="store_true", help="energize once with the AXC1 profile")
     action.add_argument("--read", action="store_true", help="export the last result with bridge off")
     parser.add_argument("--at-rest", action="store_true", help="confirm initially stationary rotor")
+    pose = parser.add_mutually_exclusive_group()
+    pose.add_argument("--place-sector", type=int, choices=range(12),
+                      help="apply a stationary current field before probing a free rotor, at 30 degrees per sector")
+    pose.add_argument("--approach-sector", type=int, choices=range(12),
+                      help="move the current field slowly by 90 electrical degrees into the selected sector before probing")
+    parser.add_argument("--calibration", type=Path,
+                        help="apply a previously fitted stator-bias model to the capture")
     parser.add_argument("--output", type=Path, help="new raw packet capture")
     args = parser.parse_args(argv)
     if bool(args.at_rest) != bool(args.run):
         parser.error("--run and --at-rest must be given together")
+    if (args.place_sector is not None or args.approach_sector is not None) and not args.run:
+        parser.error("sector placement requires --run")
+    model = None
+    if args.calibration:
+        if not (args.run or args.read or args.replay):
+            parser.error("--calibration requires a capture or replay")
+        model = json.loads(args.calibration.read_text(encoding="utf-8"))
     if args.run or args.read:
         if not args.stlink or not args.output or args.output.exists() or not args.output.parent.is_dir():
             parser.error("--run/--read requires --stlink ELF and --output NEW.json in an existing directory")
@@ -293,7 +372,13 @@ def main(argv=None):
     else:
         result = acquire(args)
     if result is not None:
+        if model is not None:
+            from axis_bias_calibration import apply_calibration
+            path = args.replay or args.output
+            result["calibrated"] = apply_calibration(model, json.loads(path.read_text(encoding="utf-8")))
         print(json.dumps(result, indent=2, allow_nan=False))
+        if model is not None:
+            return result["calibrated"]["relative_angle_deg"] is not None
         if result["resolved"]:
             print("Smaller-inductance stator line from +alpha toward +beta, modulo 180 electrical degrees. "
                   "Angle scale uses nominal analog gains/RC, ADC resolution and observed repeat spread. "

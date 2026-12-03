@@ -31,6 +31,9 @@ void App_ControlStarted(void);
 void App_ControlStopped(void);
 /* ADC confirms bridge readiness only after checking the first current pair. */
 void App_ConfirmOutputsReady(void);
+#ifdef M3508_AXIS_PROBE
+void App_ConfirmOutputsDisabled(void);
+#endif
 void App_CalibrationComplete(void);
 /* Foreground owns gate polling and fault-clear retries. True requests one
  * bridge-off ADC calibration; now_ms is the monotonic board millisecond tick. */

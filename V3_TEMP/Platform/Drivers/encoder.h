@@ -2,6 +2,7 @@
 #define ENCODER_H
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
 #include "board.h"
 
 typedef struct {
@@ -22,5 +23,9 @@ void Encoder_PollAux(uint32_t now_ms);
 PlatformStatus_t Encoder_ReadAux(EncoderSample_t *out);
 void Encoder_Stop(void);
 bool Encoder_DecodeSSI(const uint8_t frame[3], uint16_t *angle, uint8_t *status);
+#ifdef M3508_AXIS_PROBE
+/* Only the idle foreground calls this synchronous SPI read with the bridge off. */
+size_t Encoder_ProbeRecord(uint8_t *out,size_t capacity);
+#endif
 
 #endif

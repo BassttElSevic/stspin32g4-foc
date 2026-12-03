@@ -89,7 +89,7 @@ def report(s):
           f"flags={s.flags:#x} bus={s.bus_v:.2f} V progress={s.progress:.0%}", flush=True)
 
 
-def sweep(port, buffer, initial):
+def sweep(port, buffer, initial, start_command="SWP"):
     if (initial.app != 2 or initial.fault or initial.sweep != 0
             or initial.flags != 5 or not 8 <= initial.bus_v <= 28):
         reason = FAULT_MESSAGES.get(
@@ -99,7 +99,7 @@ def sweep(port, buffer, initial):
     last_keep = started
     complete = False
     try:
-        command(port, "SWP")
+        command(port, start_command)
         while time.monotonic() - started < 120:
             now = time.monotonic()
             if now - last_keep > 0.100 or now - last_status > 0.35:

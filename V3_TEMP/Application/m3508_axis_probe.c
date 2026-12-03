@@ -22,6 +22,10 @@ static const float peak_v = AXIS_PROBE_MV / 1000.0f;
 static Tone tone;
 static Complex oscillator;
 static AcSum data[AXIS_STAGES][2][2];
+/* Five ADC ranks and the constant DFT basis share the M packet's exact
+ * oscillator, time window and PWM parity. Preserve aperture timing in R. */
+typedef struct { Complex rank[5], basis; } ApertureSum;
+static ApertureSum apertures[AXIS_STAGES][2][2];
 static volatile unsigned stage;
 static unsigned position;
 static bool have_tick;
@@ -54,6 +58,7 @@ bool CurrentSweep_Begin(float dt, uint32_t tick_hz)
     WindingVoltage_Reset(t, AXIS_HALF);
     WindingVoltage_PrepareTone(&tone, AXIS_CYCLES, AXIS_HALF, dt);
     memset(data, 0, sizeof(data));
+    memset(apertures, 0, sizeof(apertures));
     stage = position = 0;
     have_tick = false;
     oscillator = (Complex){1,0};
@@ -85,8 +90,19 @@ SweepStep_t CurrentSweep_Step(PhaseCurrent_t current, const AdcFrame_t *frame, P
         const AlphaBeta_t amps = Math_Clarke(current);
         if (!isfinite(amps.alpha) || !isfinite(amps.beta)) return SWEEP_INVALID;
         const unsigned half = (position-AXIS_HALF)/AXIS_HALF;
-        accumulate_ac(&data[burst][half][sample.slot%2u], &tone,
+        const unsigned grid = sample.slot%2u;
+        accumulate_ac(&data[burst][half][grid], &tone,
                       (DQ_t){amps.alpha,amps.beta}, &sample, oscillator);
+        ApertureSum *raw = &apertures[burst][half][grid];
+        /* Keep the sums in raw ADC units around midscale. C32 carries the
+         * per-aperture zero codes and signed phase gains used on this run. */
+        demodulate(&raw->rank[0], (int)frame->raw[1]-2048, oscillator);
+        demodulate(&raw->rank[1], (int)frame->early_w_counts-2048, oscillator);
+        demodulate(&raw->rank[2], (int)frame->raw[2]-2048, oscillator);
+        demodulate(&raw->rank[3], (int)frame->raw[3]-2048, oscillator);
+        demodulate(&raw->rank[4], (int)frame->late_u_counts-2048, oscillator);
+        raw->basis.re += oscillator.re;
+        raw->basis.im -= oscillator.im;
     }
     /* A sine times an even envelope gives a balanced bipolar burst. No position,
      * speed or current regulator contributes any voltage command to this test. */
@@ -146,12 +162,50 @@ size_t CurrentSweep_Capabilities(uint8_t *dst, size_t capacity)
     return 40u;
 }
 
+size_t CurrentSweep_AxisCalibration(const CurrentSensing_t *sense, uint8_t *dst, size_t capacity)
+{
+    if (!sense || !sense->calibrated || !dst || capacity<48u) return 0;
+    const BoardTiming_t *t = Board_Timing();
+    const uint8_t tag[8] = {'A','X','D','1',1,5,3,0};
+    const uint32_t rank_ticks = (uint32_t)(0.5 +
+        (BOARD_CURRENT_ADC_CYCLES+12.5)*t->current_oversampling*t->tick_hz/BOARD_ADC_HZ);
+    const uint32_t timing[2] = {t->tick_hz, rank_ticks};
+    const float *z = sense->config.zero_offset_counts;
+    const float zeros[5] = {z[0],sense->early_w_zero,z[1],z[2],sense->late_u_zero};
+    memcpy(dst,tag,8); memcpy(dst+8,timing,8);
+    memcpy(dst+16,zeros,20); memcpy(dst+36,sense->amps_per_count,12);
+    return 48u;
+}
+
+static size_t phase_result(char kind, unsigned burst, unsigned half, unsigned grid, uint8_t *dst, size_t capacity)
+{
+    const bool current = kind=='R';
+    const unsigned pairs = current ? 6u : 3u;
+    if (capacity < 10u+8u*pairs) return 0;
+    const uint8_t tag[8] = {'A','X',current?'I':'V','1',(uint8_t)burst,(uint8_t)excitation_axis(burst),
+                            (uint8_t)half,(uint8_t)grid};
+    const uint16_t count = GRID_COUNT;
+    memcpy(dst,tag,8); memcpy(dst+8,&count,2);
+    const ApertureSum *raw = &apertures[burst][half][grid];
+    for (unsigned i=0; i<pairs; ++i) {
+        Complex z;
+        if (!current) z=data[burst][half][grid].terminal[i];
+        else if (i==5u) z=raw->basis;
+        else z=raw->rank[i];
+        const float pair[2] = {z.re*(2.0f/GRID_COUNT), z.im*(2.0f/GRID_COUNT)};
+        memcpy(dst+10+8*i,pair,8);
+    }
+    return 10u+8u*pairs;
+}
+
 size_t CurrentSweep_BenchResult(char kind, unsigned index, uint8_t *dst, size_t capacity)
 {
     if (!dst) return 0;
     if (kind=='E') return WindingVoltage_FaultRecord(index,dst,capacity);
     unsigned burst = index/4u, half = index/2u%2u, grid = index%2u;
-    if (kind!='M' || capacity<42u || burst>=AXIS_STAGES || stage<=burst) return 0;
+    if (burst>=AXIS_STAGES || stage<=burst) return 0;
+    if (kind=='R' || kind=='C') return phase_result(kind,burst,half,grid,dst,capacity);
+    if (kind!='M' || capacity<42u) return 0;
     const AcSum *sum = &data[burst][half][grid];
     const Complex *p = sum->terminal;
     const float k = 2.0f/GRID_COUNT;

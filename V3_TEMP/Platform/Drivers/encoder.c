@@ -4,6 +4,7 @@
 #include "spi.h"
 #include "i2c.h"
 #include <stddef.h>
+#include <string.h>
 static uint8_t tx[4]={0xff,0xff,0xff,0xff},rx[4];
 static volatile bool busy,transport_failed;
 static uint32_t request_tick;
@@ -20,6 +21,48 @@ bool Encoder_DecodeSSI(const uint8_t frame[3],uint16_t *angle,uint8_t *status)
 {
     return Encoder_DecodeSSIWithSeed(frame,BOARD_ENCODER_CRC_INITIAL,angle,status);
 }
+
+/* This board profile discards the first captured bit of the 32-clock transfer. */
+static void unpack_rotor_frame(const uint8_t bytes[4],uint8_t frame[3])
+{
+    for (unsigned i=0;i<3;++i) frame[i]=(uint8_t)((bytes[i]<<1)|(bytes[i+1]>>7));
+}
+
+#ifdef M3508_AXIS_PROBE
+size_t Encoder_ProbeRecord(uint8_t *out,size_t capacity)
+{
+    enum { READS=3, HEADER=12, STRIDE=6, LENGTH=HEADER+READS*STRIDE };
+    if (!out || capacity<LENGTH) return 0;
+    uint8_t header[HEADER]={'E','N','C','1',1,0,0,READS,0xff,0xff,
+                            (uint8_t)BOARD_ENCODER_COUNTS,(uint8_t)(BOARD_ENCODER_COUNTS>>8)};
+    memcpy(out,header,HEADER);
+    uint16_t count=0;
+    for (unsigned i=0;i<READS;++i) {
+        uint8_t *slot=out+HEADER+i*STRIDE;
+        memset(slot,0,STRIDE);
+        slot[4]=(uint8_t)HAL_BUSY;
+        if (HAL_SPI_GetState(&hspi1)!=HAL_SPI_STATE_READY) continue;
+        HAL_GPIO_WritePin(ENCODER_CS_GPIO_Port,ENCODER_CS_Pin,GPIO_PIN_RESET);
+        uint32_t tick=Board_NowTicks();
+        while (Board_NowTicks()-tick<100u) {}
+        slot[4]=(uint8_t)HAL_SPI_TransmitReceive(&hspi1,tx,slot,4u,1u);
+        HAL_GPIO_WritePin(ENCODER_CS_GPIO_Port,ENCODER_CS_Pin,GPIO_PIN_SET);
+        if (slot[4]!=HAL_OK) continue;
+        uint8_t frame[3];
+        unpack_rotor_frame(slot,frame);
+        slot[5]=Encoder_SSIFlags(frame,BOARD_ENCODER_CRC_INITIAL);
+        if (slot[5]!=(ENCODER_SSI_ACTIVITY|ENCODER_SSI_CRC_OK|ENCODER_SSI_FIELD_OK)) continue;
+        ++out[6];
+        count=(uint16_t)(((uint16_t)frame[0]<<6)|(frame[1]>>2));
+    }
+    if (out[6]==READS) {
+        out[5]=1;
+        out[8]=(uint8_t)count;
+        out[9]=(uint8_t)(count>>8);
+    }
+    return LENGTH;
+}
+#endif
 
 PlatformStatus_t Encoder_Init(void)
 {
@@ -67,11 +110,8 @@ void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *spi)
     HAL_GPIO_WritePin(ENCODER_CS_GPIO_Port,ENCODER_CS_Pin,GPIO_PIN_SET);
     uint8_t slot=(uint8_t)(published^1u),status=0;
     EncoderSample_t next={0};
-    const uint8_t frame[3] = {
-        (uint8_t)((rx[0]<<1) | (rx[1]>>7)),
-        (uint8_t)((rx[1]<<1) | (rx[2]>>7)),
-        (uint8_t)((rx[2]<<1) | (rx[3]>>7))
-    };
+    uint8_t frame[3];
+    unpack_rotor_frame(rx,frame);
     next.valid=Encoder_DecodeSSI(frame,&next.count,&status);
     next.counts_per_turn=BOARD_ENCODER_COUNTS; next.status_bits=status;
     next.sequence=++rotor_sequence; next.sample_tick=request_tick; next.done_tick=Board_NowTicks();

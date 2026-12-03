@@ -56,6 +56,9 @@ bool App_IsArmed(void) { return armed; }
 bool App_OutputsEnabled(void) { return outputs_enabled; }
 void App_ControlStarted(void) { publish_state(APP_ACTIVE); }
 void App_ConfirmOutputsReady(void) { outputs_enabled=true; }
+#ifdef M3508_AXIS_PROBE
+void App_ConfirmOutputsDisabled(void) { outputs_enabled=false; }
+#endif
 void App_ControlStopped(void)
 {
     uint32_t key=Board_EnterCritical();

@@ -125,6 +125,20 @@ python Tools/m3508_axis_probe.py --replay axis_probe.json
 
 查看四对激励计算出的轴线角度和主电感差，并结合半窗、采样位置和测量分辨率判断可重复性。关桥后手动改变转子位置再测，可以检验估计轴线是否跟随转子。磁极南北以及相对机械基准的绝对角度需要另行验证。
 
+自由轴采集可在 `--run --at-rest` 后追加 `--place-sector 0` 到 `--place-sector 11` 中的一个档位，档位间隔为 30° 定子电角。板子先缓升到 0.60 A，在固定方向保持 0.40 秒后缓降，关桥等待 0.40 秒，再运行上述探针。单独使用 `--run --at-rest` 时只做高频注入。采集文件保存换位期间的实际平均电流、指令方向和峰值电流。实际转子角需要从测量辨识。支持诊断包的镜像也会保存五个电流采样孔和三相端电压各自的载波复相量。
+
+也可使用 `--approach-sector` 选择同样的目标方向。此模式在目标前 90° 电角处缓升至 0.45 A，以 1.20 秒缓慢移动磁场至目标，再保持、缓降、关桥和采集。两个模式互斥。支持滑行记录的镜像把 0.40 秒关桥期间的三相端电压以 2 ms 分组保存，同时标记 ADC 贴轨。支持 `ENC` 的镜像会保存关桥时的 SPI 编码器原始响应和校验状态，三次读取均通过时才提供计数。
+
+多个位置、相同频率和幅值的采集文件可用于估计固定在定子坐标下的偏差。取电感矩阵的两个量 `(Lαα−Lββ, 2Lαβ)`，理想转子旋转时它们画出圆，圆心给出固定偏差。用三个以上分布充分的位置拟合，并另留两份有独立转角参考的采集文件检验角差。返回的相对电角按 180° 取模，报告同时给出原始角、各组结果和分辨率。以下命令均为离线处理。
+
+```powershell
+python Tools/axis_bias_calibration.py circle pos0.json pos1.json pos2.json pos3.json --output calibration.json
+python Tools/m3508_axis_probe.py --replay unknown.json --calibration calibration.json
+python Tools/axis_bias_calibration.py compare calibration.json before.json after.json 90 --shaft rotor
+```
+
+新记录还可对同一时刻采到的 U−W 和 V−W 分别作差，并按实际采样时差对齐到载波中心。回放报告中的 `simultaneous_current_fit` 和原拟合使用同一份实测端电压。用这一路校准时，在 `circle` 或 `fit` 命令追加 `--current-method simultaneous`。模型会记住电流算法，这一路需要包含五孔原始相量的采集文件。
+
 ## M3508 绕组电阻与电感辨识
 
 在 `V3_TEMP` 下构建独立的绕组辨识固件，默认串口镜像以 `-bench-winding-center-3508` 结尾。上电后等待命令。普通六步和一体化扫频镜像仍可用各自的构建开关生成。

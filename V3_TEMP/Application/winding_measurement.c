@@ -106,6 +106,26 @@ bool WindingVoltage_CheckBus(const AdcFrame_t *frame, unsigned stage, unsigned p
     return true;
 }
 
+#ifdef M3508_AXIS_PROBE
+bool WindingVoltage_PeekCoast(const AdcFrame_t *frame, uint16_t phase[3], uint32_t *center_tick)
+{
+    if (!bank_ready || verified_epoch!=frame->control_epoch) return false;
+    unsigned slot=verified_bank.group.slot;
+    int32_t delay=(int32_t)(verified_bank.group.tick-frame->reference_tick);
+    int32_t residual=delay-centroid_delay[slot];
+    int32_t tolerance=(int32_t)(Board_Timing()->tick_hz/500000u);
+    if (residual < -tolerance || residual > tolerance) return false;
+    /* The HFI acquisition owns slot_counts and its rail rejection. This read
+       is observational: return the checked bank, including rail samples. */
+    const unsigned m=WINDING_ADC_MOVING_OFFSET;
+    phase[0]=verified_bank.uv[m];
+    phase[1]=verified_bank.uv[m+1u];
+    phase[2]=verified_bank.wb[m];
+    *center_tick=verified_bank.group.tick;
+    return true;
+}
+#endif
+
 bool WindingVoltage_Read(const AdcFrame_t *frame, VoltageSample *sample)
 {
     const BoardTiming_t *t = Board_Timing();

@@ -11,6 +11,8 @@ typedef enum { SWEEP_DRIVE, SWEEP_COMPLETE, SWEEP_INVALID, SWEEP_VOLTAGE_INVALID
 #ifdef M3508_WINDING
 bool CurrentSweep_CheckWindingBus(const AdcFrame_t *frame);
 #ifdef M3508_AXIS_PROBE
+#include "current_sensing.h"
+size_t CurrentSweep_AxisCalibration(const CurrentSensing_t *sense, uint8_t *dst, size_t capacity);
 #ifndef AXIS_PROBE_CYCLES
 #define AXIS_PROBE_CYCLES 35
 #endif

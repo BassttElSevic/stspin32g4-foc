@@ -57,6 +57,60 @@ def capture(angles=(24,)*4, inductances=(25e-6, 95e-6), weak=1., mutual_skew=0,
 
 
 class AxisProbeTest(unittest.TestCase):
+    def test_coast_clipped_capture_does_not_supply_a_motion_signal(self):
+        coast = {"Q00": packet("<4s4B2H2I2f", b"QCH1", 1, 3, 200, 67, 2000, 400,
+                               6000, 170000000, VLSB, 1.5)}
+        for i in range(1, 68):
+            start = (i-1)*3
+            n = min(3, 200-start)
+            fields = [30, 7, 0, 0, 0, 0, 0, 0, 5, 1960]*n
+            coast[f"Q{i:02d}"] = packet("<4s4B"+"BB8H"*n, b"QCB1", 1, i, start, n, *fields)
+        result = probe.diagnostics.coast_record(coast)
+        self.assertEqual(result["unclipped_bins"], 0)
+        self.assertEqual(result["rail_bins_uvw"], [200, 200, 200])
+        self.assertIsNone(result["max_early_above_baseline_v"])
+        coast["Q01"] = coast["Q02"]
+        with self.assertRaises(ValueError):
+            probe.diagnostics.coast_record(coast)
+
+    def test_encoder_rejects_a_constant_bus_as_angle_zero(self):
+        raw = b"ENC1"+struct.pack("<4BHH", 1, 0, 0, 3, 65535, 16384)+(b"\0"*4+b"\0\x06")*3
+        frame = raw+struct.pack("<H", binascii.crc_hqx(raw, 0xffff))
+        record = probe.diagnostics.encoder(frame)
+        self.assertFalse(record["valid"])
+        self.assertIsNone(record["count"])
+
+    def test_aperture_replay_and_placement_identity(self):
+        run = capture()
+        aperture = run["aperture_packets"] = {
+            "C32": packet("<4s4B2I8f", b"AXD1", 1, 5, 3, 0, 170000000, 259,
+                          2048, 2048, 2048, 2048, 2048, ILSB, ILSB, ILSB)}
+        run["requested_sector"] = 3
+        run["placement_packet"] = packet("<4s4BI8f", b"APL1", 1, 3, 2, 0, 6000,
+                                         90, .60, 1, 0, .60, 0, .3, .8)
+        def abc(a, b):
+            return a, (-a+math.sqrt(3)*b)/2, (-a-math.sqrt(3)*b)/2
+        def fields(values):
+            return [x for z in values for x in (z.real, z.imag)]
+        for i in range(32):
+            name = f"M{i:02d}"
+            p = probe.decode(name, bytes.fromhex(run["packets"][name]))
+            u, v, w = (x/ILSB for x in abc(*p.current))
+            header = (i//4, DRIVES[i//4], i//2%2, i%2, 256)
+            aperture[f"R{i:02d}"] = packet("<4s4BH12f", b"AXI1", *header, *fields([u,w,v,w,u,0j]))
+            aperture[f"C{i:02d}"] = packet("<4s4BH6f", b"AXV1", *header, *fields(abc(*p.voltage)))
+        result = probe.analyze(run)
+        self.assertEqual(result["placement"]["command_sector"], 3)
+        self.assertLess(result["apertures"]["max_current_replay_error_a"], 1e-6)
+        self.assertLess(result["apertures"]["max_voltage_replay_error_v"], 1e-6)
+        run["requested_sector"] = 4
+        with self.assertRaises(ValueError):
+            probe.analyze(run)
+        run["requested_sector"] = 3
+        aperture["R00"] = aperture["R01"]
+        with self.assertRaises(ValueError):
+            probe.analyze(run)
+
     def test_all_six_profiles_replay_measured_frequency(self):
         for cycles in (21, 35, 55):
             for volts in (.12, .18):
@@ -161,7 +215,7 @@ class AxisProbeTest(unittest.TestCase):
                 self.reply = b""
 
             def send_command(self, name):
-                self.reply = bytes.fromhex(run["packets"][name])
+                self.reply = bytes.fromhex(run["packets"].get(name, ""))
 
             @property
             def in_waiting(self):
