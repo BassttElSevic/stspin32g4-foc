@@ -7,7 +7,7 @@ PWM_HZ ?= $(if $(filter 1,$(SIX_STEP_JOG)),10000,30000)
 CONTROL_HZ ?= $(if $(filter 1,$(ROTATING_HFI)),15000,20000)
 HFI_FW_TRIAL ?= $(ROTATING_HFI)
 CONTINUOUS_HFI ?= 0
-M3508_BENCH ?= $(M3508_WINDING)
+M3508_BENCH ?= $(filter 1,$(M3508_WINDING) $(M3508_AXIS_PROBE))
 ifeq ($(CONTINUOUS_HFI),1)
 ifneq ($(ROTATING_HFI),1)
 $(error CONTINUOUS_HFI requires the rotating-HFI bench profile)
@@ -72,6 +72,15 @@ ifneq ($(M3508_BENCH),1)
 $(error M3508_WINDING requires the M3508 bench transport)
 endif
 timing_suffix := $(timing_suffix)-winding
+endif
+ifeq ($(M3508_AXIS_PROBE),1)
+ifneq ($(M3508_BENCH)-$(SWEEP_SWD)-$(SWEEP_CENTERED_CURRENT),1-1-1)
+$(error M3508_AXIS_PROBE requires the centered M3508 SWD bench)
+endif
+ifneq ($(filter 1,$(M3508_WINDING) $(M3508_LOW_SIGNAL)),)
+$(error Select the axis probe separately from winding or current-loop measurements)
+endif
+timing_suffix := $(timing_suffix)-axisprobe
 endif
 ifeq ($(M3508_INDUCTANCE),1)
 ifneq ($(M3508_WINDING)-$(SWEEP_CENTERED_CURRENT),1-1)
@@ -232,6 +241,10 @@ CPPFLAGS += -DSWEEP_SWD
 endif
 ifeq ($(M3508_WINDING),1)
 CPPFLAGS += -DM3508_WINDING
+endif
+ifeq ($(M3508_AXIS_PROBE),1)
+# Reuse the winding bench's rotating terminal ADC bank and fixed bus protection.
+CPPFLAGS += -DM3508_AXIS_PROBE -DM3508_WINDING
 endif
 ifeq ($(M3508_INDUCTANCE),1)
 CPPFLAGS += -DM3508_INDUCTANCE

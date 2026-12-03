@@ -207,9 +207,14 @@ def impedance_matrix(alpha, beta, profile):
     require(f > 0 and math.isclose(f, beta.hz, rel_tol=1e-5), "paired excitations have mismatched frequencies")
     require(all(math.isclose(r.reference, profile.peak_ref_a, abs_tol=0.001) for r in (alpha, beta)),
             f"AC excitation amplitude disagrees with the profile ({profile.peak_ref_a:.3f} A peak)")
-    # Columns correspond to independent excitations, rows to measured axes.
-    a, b = alpha.current, beta.cross
-    c, d = alpha.cross, beta.current
+    currents = (alpha.current, beta.cross, alpha.cross, beta.current)
+    voltages = (alpha.voltage, beta.cross_voltage, alpha.cross_voltage, beta.voltage)
+    return solve_terminal_impedance(currents, voltages, f, profile)
+
+
+def solve_terminal_impedance(currents, voltages, f, profile):
+    """Measured stator-frame Z = V I^-1; row-major, columns are alpha/beta drives."""
+    a, b, c, d = currents
     det = a*d-b*c
     norm2 = abs(a)**2+abs(b)**2+abs(c)**2+abs(d)**2
     require(abs(det) > 0 and norm2 > 0, "singular excitation-current matrix")
@@ -220,11 +225,10 @@ def impedance_matrix(alpha, beta, profile):
             f"ill-conditioned or weak current excitation, condition {condition:.2f}, "
             f"smallest singular value {s_min:.3f} A")
     correction = 1 + 1j*math.tau*f*profile.tau_s
-    uv = (alpha.voltage, beta.cross_voltage, alpha.cross_voltage, beta.voltage)
-    terminal_min = min(abs(alpha.voltage), abs(beta.voltage))
+    terminal_min = min(abs(voltages[0]), abs(voltages[3]))
     require(terminal_min >= 2*profile.terminal_lsb_v,
             f"measured driven-axis voltage {1000*terminal_min:.1f} mV below two terminal ADC codes")
-    u, v, w, x = (sample*correction for sample in uv)
+    u, v, w, x = (sample*correction for sample in voltages)
     z = ((u*d-v*c)/det, (v*a-u*b)/det, (w*d-x*c)/det, (x*a-w*b)/det)
     scale = max(abs(z[0]), abs(z[3]))
     require(abs(z[1]-z[2]) <= 0.25*scale,

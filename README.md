@@ -105,6 +105,24 @@ python Tools/adc_sampling_audit.py --stlink $elf --output adc_audit.json
 python Tools/adc_sampling_audit.py --replay adc_audit.json
 ```
 
+### M3508 静止高频注入寻轴
+
+在 R010 板上给静止的 M3508 绕组施加短时交变电压，估计低电感轴相对于定子 α 轴的电角度（按 180° 取模）。转子可以自由放置，也可以固定以便重复对照。自由轴在注入期间可能轻微移动。这个模式只使用固定定子方向的电压激励，完成后自动关桥。
+
+注入电压矢量指令峰值为 0.12 V。在本板约 1027 Hz 的载波频率下，按实测 62 mΩ 和 27.8～35.6 µH 的 RL 模型估计，理想电流幅值约为 0.5～0.65 A。每相 1.5 A 保护检查五笔原始采样。固件以 αβ、βα、αβ、βα 顺序发出八段平滑起落的脉冲串，合计约 1.09 秒。每段用两路 ADC 采电流，并在 32 个 PWM 位置采集三相实际端电压，按采样时标提取载波分量。
+
+在 `V3_TEMP` 下构建和读取状态。带 `--run` 的命令会给电机通电。
+
+```powershell
+mingw32-make BOARD_R010=1 MOTOR_3508=1 CURRENT_SWEEP=1 CURRENT_PAIR=1 SWEEP_SWD=1 M3508_AXIS_PROBE=1 release
+$elf = '.\build-v3-formal-pwm30000-ctrl20000-pair1-vscan5-scdefault-r010-sweep-bench-axisprobe-swd-center-3508\STSPIN32G4.elf'
+python Tools/m3508_axis_probe.py --stlink $elf
+python Tools/m3508_axis_probe.py --stlink $elf --at-rest --run --output axis_probe.json
+python Tools/m3508_axis_probe.py --replay axis_probe.json
+```
+
+查看四对激励计算出的轴线角度和主电感差，并结合半窗、采样位置和测量分辨率判断可重复性。关桥后手动改变转子位置再测，可以检验估计轴线是否跟随转子。磁极南北以及相对机械基准的绝对角度需要另行验证。
+
 ## M3508 绕组电阻与电感辨识
 
 在 `V3_TEMP` 下构建独立的绕组辨识固件，默认串口镜像以 `-bench-winding-center-3508` 结尾。上电后等待命令。普通六步和一体化扫频镜像仍可用各自的构建开关生成。
