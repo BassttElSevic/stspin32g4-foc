@@ -9,6 +9,7 @@
 #include "filter_design.h"
 #include <math.h>
 #include <string.h>
+#if !defined(MOTOR_3508) && !defined(COMMISSION_ADC) && !defined(CURRENT_SWEEP)
 /* Incremental bridge/winding slope measured with a 0.12 A perturbation;
  * all entries exclude motor Rs. The end knots taper to winding gains. */
 #ifdef BOARD_24V
@@ -34,12 +35,57 @@ static const CurrentTrimKnot current_trim[FOC_TRIM_KNOTS]={
     {0.80f,0.118f,0.203f},{1.00f,0.063f,0.123f},{1.50f,0,0}
 };
 #endif
-bool ProjectConfig_Make(const BoardTiming_t *t,MotorControlConfig_t *c)
+#endif
+
+static bool configure_sampling(CurrentSamplingConfig_t *sampling)
 {
     const float shunt[3]=SAMPLING_SHUNT_OHM_VALUES,gain[3]=SAMPLING_GAIN_VALUES;
     const int8_t polarity[3]=SAMPLING_POLARITY_VALUES;
-    if (!t || !c || !t->tick_hz || !(t->sample_period_s>0) ||
-        !(MOTOR_CURRENT_LIMIT_A>0 && MOTOR_PHASE_CURRENT_TRIP_A>MOTOR_CURRENT_LIMIT_A) ||
+#ifdef CURRENT_SWEEP_UV_PAIR
+    sampling->channel_count=2;
+#else
+    sampling->channel_count=3;
+#endif
+    sampling->location=SAMPLING_LOCATION;
+    sampling->adc_resolution_bits=12; sampling->adc_reference_v=SAMPLING_ADC_REFERENCE_V;
+    sampling->adc_rail_margin_counts=16;
+    sampling->max_common_offset_a=SAMPLING_MAX_COMMON_OFFSET_A;
+    sampling->phase_trip_a=MOTOR_PHASE_CURRENT_TRIP_A;
+    for (unsigned i=0;i<sampling->channel_count;i++) {
+        if (!(shunt[i]>0 && gain[i]>0) || !isfinite(shunt[i]) || !isfinite(gain[i])) return false;
+#ifndef COMMISSION_ADC
+        /* Bias network and configured PGA determine usable bipolar headroom. */
+        float capacity=Electrical_CurrentCapacity(SAMPLING_ZERO_V,SAMPLING_ADC_REFERENCE_V,
+            sampling->adc_rail_margin_counts,shunt[i],gain[i]);
+        if (!isfinite(capacity) || !(MOTOR_PHASE_CURRENT_TRIP_A<capacity)) return false;
+#endif
+        sampling->shunt_ohm[i]=shunt[i]; sampling->amplifier_gain[i]=gain[i];
+        sampling->polarity[i]=polarity[i]; sampling->phase_for_channel[i]=(PhaseId_t)i;
+    }
+    return true;
+}
+
+bool ProjectConfig_Make(const BoardTiming_t *t,MotorControlConfig_t *c)
+{
+    if (!t || !c || !t->tick_hz || !(t->sample_period_s>0)) return false;
+    memset(c,0,sizeof(*c));
+    if (!configure_sampling(&c->sampling)) return false;
+#if defined(COMMISSION_ADC) || defined(CURRENT_SWEEP) || defined(SIX_STEP_JOG)
+    /* The bench profiles initialize their own tasks without the motion supervisor or HSO. */
+    return true;
+#else
+#ifdef MOTOR_3508
+    if (!(MOTOR_POLE_PAIRS>0 && MOTOR_POLE_PAIRS<=255u) ||
+        !(isfinite(MOTOR_NOMINAL_PHASE_R_OHM) && MOTOR_NOMINAL_PHASE_R_OHM>0) ||
+        !(isfinite(MOTOR_NOMINAL_LD_H) && MOTOR_NOMINAL_LD_H>0) ||
+        !(isfinite(MOTOR_NOMINAL_LQ_H) && MOTOR_NOMINAL_LQ_H>0) ||
+        !(isfinite(MOTOR_PHASE_FLUX_WB) && MOTOR_PHASE_FLUX_WB>0) ||
+        !(isfinite(MOTOR_MAX_SPEED_RPM) && MOTOR_MAX_SPEED_RPM>0) ||
+        !(isfinite(OBSERVER_FLUX_TOLERANCE) && OBSERVER_FLUX_TOLERANCE>0 && OBSERVER_FLUX_TOLERANCE<1) ||
+        !(isfinite(OBSERVER_DELTA_RPM) && OBSERVER_DELTA_RPM>0) ||
+        !(isfinite(OBSERVER_DELTA_RATIO) && OBSERVER_DELTA_RATIO>=0)) return false;
+#endif
+    if (!(MOTOR_CURRENT_LIMIT_A>0 && MOTOR_PHASE_CURRENT_TRIP_A>MOTOR_CURRENT_LIMIT_A) ||
         !(CONTROL_BRAKE_MAX_A>=0 && CONTROL_BRAKE_MAX_A<MOTOR_PHASE_CURRENT_TRIP_A) ||
         !(SYSTEM_BUS_MIN_V>0 && SYSTEM_BUS_MAX_V>SYSTEM_BUS_MIN_V) ||
         !(SYSTEM_BUS_MIN_V<CONTROL_BRAKE_TAPER_V && CONTROL_BRAKE_TAPER_V<CONTROL_BRAKE_CUTOFF_V &&
@@ -47,7 +93,6 @@ bool ProjectConfig_Make(const BoardTiming_t *t,MotorControlConfig_t *c)
         !(CONTROL_VOLTAGE_LIMIT_V>0) || !isfinite(CONTROL_VOLTAGE_LIMIT_V) ||
         SYSTEM_CAN_NODE_ID<1u || SYSTEM_CAN_NODE_ID>1024u ||
         !MotorCommand_SupportsAngle((MotorAngleSource_t)STARTUP_DEFAULT_ANGLE_SOURCE)) return false;
-    memset(c,0,sizeof(*c));
     c->foc.math.sincos=Board_SinCos;
     c->foc.math.phase=Board_Phase;
     c->current_period_s=t->sample_period_s;
@@ -61,6 +106,7 @@ bool ProjectConfig_Make(const BoardTiming_t *t,MotorControlConfig_t *c)
     c->foc.iq_pi=c->foc.id_pi;
     if (CONTROL_CURRENT_PI_AUTO_RL) {
         const float bandwidth=c->current_bandwidth_hz;
+#ifndef MOTOR_3508
         float carrier=1.0f/t->pwm_period_s;
         if(carrier>=29900.0f && carrier<=30100.0f){
             c->foc.current_trim=current_trim;
@@ -82,26 +128,13 @@ bool ProjectConfig_Make(const BoardTiming_t *t,MotorControlConfig_t *c)
         }
 #endif
         c->foc.trim_bandwidth_rad_s=6.28318530718f*bandwidth;
+#endif
         if (!DQPI_Tune(MOTOR_NOMINAL_PHASE_R_OHM,MOTOR_NOMINAL_LD_H,MOTOR_NOMINAL_LQ_H,
                        bandwidth,t->sample_period_s,CONTROL_VOLTAGE_LIMIT_V,
                        &c->foc.id_pi,&c->foc.iq_pi)) return false;
     }
     c->foc.modulation_limit=t->modulation_limit;
     c->foc.voltage_limit_v=CONTROL_VOLTAGE_LIMIT_V;
-    c->sampling.channel_count=3; c->sampling.location=SAMPLING_LOCATION;
-    c->sampling.adc_resolution_bits=12; c->sampling.adc_reference_v=SAMPLING_ADC_REFERENCE_V;
-    c->sampling.adc_rail_margin_counts=16;
-    c->sampling.max_common_offset_a=SAMPLING_MAX_COMMON_OFFSET_A;
-    c->sampling.phase_trip_a=MOTOR_PHASE_CURRENT_TRIP_A;
-    for (unsigned i=0;i<3;i++) {
-        /* Bias network and configured PGA determine usable bipolar headroom. */
-        float capacity=Electrical_CurrentCapacity(SAMPLING_ZERO_V,SAMPLING_ADC_REFERENCE_V,
-            c->sampling.adc_rail_margin_counts,shunt[i],gain[i]);
-        if (!(shunt[i]>0 && gain[i]>0) || !isfinite(capacity) ||
-            !(MOTOR_PHASE_CURRENT_TRIP_A<capacity)) return false;
-        c->sampling.shunt_ohm[i]=shunt[i]; c->sampling.amplifier_gain[i]=gain[i];
-        c->sampling.polarity[i]=polarity[i]; c->sampling.phase_for_channel[i]=(PhaseId_t)i;
-    }
     c->motor=(MotorConfig_t){.pole_pairs=MOTOR_POLE_PAIRS,
         .resistance_ohm=MOTOR_NOMINAL_PHASE_R_OHM,.ld_h=MOTOR_NOMINAL_LD_H,.lq_h=MOTOR_NOMINAL_LQ_H,
         .flux_linkage_wb=MOTOR_PHASE_FLUX_WB,.maximum_current_a=MOTOR_CURRENT_LIMIT_A,
@@ -149,6 +182,7 @@ bool ProjectConfig_Make(const BoardTiming_t *t,MotorControlConfig_t *c)
             .blend_hold_s=STARTUP_IF_HSO_BLEND_HOLD_MS*0.001f},
         .direction=STARTUP_DIRECTION};
     return true;
+#endif
 }
 
 PlatformStatus_t ProjectConfig_Configure(BoardTiming_t *timing,MotorControlConfig_t *motor,TimingStatus_t *status)

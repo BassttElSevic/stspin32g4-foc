@@ -36,7 +36,15 @@ TimingStatus_t Board_SolveTimingWithStride(uint32_t hz,uint32_t adc,uint32_t fre
 #if defined(ADC_V_REPEAT_TEST) && !defined(ADC_OFF_PAD_TEST) && !defined(ADC_V_PAD_OBSERVE)
  constraints.current_ranks=3u;
 #endif
-#if BOARD_RECONSTRUCT_V || BOARD_SELECT_CURRENT_PAIR
+#ifdef SWEEP_CENTERED_CURRENT
+ /* The regulator uses rank 2 V/W and interpolates U between ranks 1 and 3.
+  * All three effective measurements are referenced to rank 2. */
+ constraints.current_ranks=3u;
+ constraints.current_rank[0]=1u;
+ constraints.current_rank[1]=1u;
+ constraints.current_rank[2]=1u;
+ constraints.current_reference_rank_sum=3u;
+#elif BOARD_RECONSTRUCT_V || BOARD_SELECT_CURRENT_PAIR || defined(CURRENT_SWEEP_UV_PAIR)
  /* The synchronous pair is always rank 1. Budget the complete ADC2 group. */
  constraints.current_reference_rank_sum=0u;
 #endif

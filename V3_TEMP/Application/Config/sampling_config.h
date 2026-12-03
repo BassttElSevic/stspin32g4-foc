@@ -4,8 +4,13 @@
 /* Intended destination: Application/Config/sampling_config.h. */
 #define SAMPLING_LOCATION SENSE_LOW_SIDE
 #define SAMPLING_ADC_REFERENCE_V BOARD_ADC_REFERENCE_V
-/* U: R16, V: R15, W: R17. One 2 milliohm shunt per half-bridge. */
-#define SAMPLING_SHUNT_OHM_VALUES {0.002f,0.002f,0.002f}
+/* U: R16, V: R15, W: R17. One shunt per half-bridge. */
+#ifdef BOARD_R010
+#define SAMPLING_SHUNT_OHM 0.010f
+#else
+#define SAMPLING_SHUNT_OHM 0.002f
+#endif
+#define SAMPLING_SHUNT_OHM_VALUES {SAMPLING_SHUNT_OHM,SAMPLING_SHUNT_OHM,SAMPLING_SHUNT_OHM}
 /* R32/R33/R34 feed 30k-to-3V3 and 30k-to-GND bias networks.
  * Vin+ = 3.3/32 + (15/16)*Vshunt. At PGA +16/-15 with Vin-=GND:
  * Vadc = 1.65 + 15*Vshunt. These macros set the numerical conversion;

@@ -111,7 +111,11 @@
  * and 1.0 V for diode/headroom, from the worst-case buck voltage. */
 #define BOARD_FLY_BOOTSTRAP_US 600u
 #define BOARD_FLY_BOOTSTRAP_SPAN_V (0.9f*BOARD_GATE_VCC_V-7.5f)
+#ifdef SIX_STEP_JOG
+#define BOARD_GATE_VDS_DEGLITCH_US 2u /* Short high-side pulses at 10 kHz. */
+#else
 #define BOARD_GATE_VDS_DEGLITCH_US 6u
+#endif
 #define BOARD_GATE_VCC_BITS (BOARD_GATE_VCC_V==15u?3u:(BOARD_GATE_VCC_V-8u)/2u)
 #define BOARD_GATE_LOGIC_BITS (0x73u | (BOARD_GATE_VDS_DEGLITCH_US==4u?4u:BOARD_GATE_VDS_DEGLITCH_US==3u?8u:BOARD_GATE_VDS_DEGLITCH_US==2u?12u:0u))
 /* R52 / R53 / C36; gain 16, Thevenin resistance 9375 ohm, tau 0.9375 ms. */

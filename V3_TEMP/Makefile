@@ -3,16 +3,17 @@
 # Use BUILD_DIR=... to keep artifacts outside the delivery source folder.
 .DEFAULT_GOAL := all
 # The board configuration uses the HSO supplied with the local MCSDK project.
-PWM_HZ ?= 30000
+PWM_HZ ?= $(if $(filter 1,$(SIX_STEP_JOG)),10000,30000)
 CONTROL_HZ ?= $(if $(filter 1,$(ROTATING_HFI)),15000,20000)
 HFI_FW_TRIAL ?= $(ROTATING_HFI)
 CONTINUOUS_HFI ?= 0
+M3508_BENCH ?= $(M3508_WINDING)
 ifeq ($(CONTINUOUS_HFI),1)
 ifneq ($(ROTATING_HFI),1)
 $(error CONTINUOUS_HFI requires the rotating-HFI bench profile)
 endif
 endif
-CURRENT_PAIR ?= 1
+CURRENT_PAIR ?= $(if $(filter 1,$(CURRENT_SWEEP)),0,1)
 ROLLING_SCANS ?= 5
 BOARD_24V ?= 1
 ifneq ($(BOARD_24V),1)
@@ -28,7 +29,79 @@ endif
 timing_suffix = -pwm$(PWM_HZ)-ctrl$(CONTROL_HZ)-pair$(CURRENT_PAIR)-vscan$(ROLLING_SCANS)-sc$(or $(SPEED_CONTROLLER),default)$(if $(filter 1,$(CONTINUOUS_HFI)),-continuous)
 BUILD_DIR ?= build-v3$(if $(filter 1,$(ROTATING_HFI)),-hfi,-formal)$(timing_suffix)$(if $(filter 1,$(IF_HSO_BASELINE_MODEL_SPEED)),-ifmodel)$(if $(filter 1,$(IF_HSO_RAMP_FF_TRIAL)),-rampff)
 GCC_PATH ?=
+ifneq ($(CONTROL_CURRENT_BANDWIDTH_HZ),)
+timing_suffix := $(timing_suffix)-bw$(CONTROL_CURRENT_BANDWIDTH_HZ)
+endif
+ifeq ($(BOARD_R010),1)
+timing_suffix := $(timing_suffix)-r010
+endif
+ifeq ($(UART_JOG),1)
+ifneq ($(filter 1,$(ROTATING_HFI)),)
+$(error UART_JOG uses the formal I/f + HSO profile)
+endif
+timing_suffix := $(timing_suffix)-uart-jog
+endif
 PREFIX := $(if $(GCC_PATH),$(GCC_PATH)/,)arm-none-eabi-
+ifeq ($(COMMISSION_ADC),1)
+ifneq ($(filter 1,$(UART_JOG) $(ROTATING_HFI) $(CURRENT_SWEEP)),)
+$(error COMMISSION_ADC is an independent bridge-off measurement profile)
+endif
+timing_suffix := $(timing_suffix)-adc
+endif
+ifeq ($(CURRENT_SWEEP),1)
+ifneq ($(MOTOR_3508)-$(BOARD_R010),1-1)
+$(error CURRENT_SWEEP requires MOTOR_3508=1 BOARD_R010=1)
+endif
+ifeq ($(filter 0 1,$(CURRENT_PAIR)),)
+$(error CURRENT_SWEEP requires CURRENT_PAIR=0 or CURRENT_PAIR=1)
+endif
+ifneq ($(filter 1,$(UART_JOG) $(ROTATING_HFI)),)
+$(error CURRENT_SWEEP is a dedicated fixed-axis bench profile)
+endif
+timing_suffix := $(timing_suffix)-sweep
+endif
+ifeq ($(M3508_BENCH),1)
+ifneq ($(CURRENT_SWEEP)-$(CURRENT_PAIR),1-1)
+$(error M3508_BENCH requires CURRENT_SWEEP=1 CURRENT_PAIR=1)
+endif
+timing_suffix := $(timing_suffix)-bench
+endif
+ifeq ($(M3508_WINDING),1)
+ifneq ($(M3508_BENCH),1)
+$(error M3508_WINDING requires the M3508 bench transport)
+endif
+timing_suffix := $(timing_suffix)-winding
+endif
+ifeq ($(M3508_LOW_SIGNAL),1)
+ifneq ($(M3508_BENCH)-$(filter 1,$(M3508_WINDING)),1-)
+$(error M3508_LOW_SIGNAL is only available for the M3508 wideband bench)
+endif
+timing_suffix := $(timing_suffix)-low
+endif
+ifeq ($(SWEEP_SWD),1)
+ifneq ($(M3508_BENCH),1)
+$(error SWEEP_SWD requires the M3508 fixed-axis bench profile)
+endif
+timing_suffix := $(timing_suffix)-swd
+endif
+ifeq ($(SIX_STEP_JOG),1)
+ifneq ($(MOTOR_3508)-$(BOARD_R010)-$(PWM_HZ),1-1-10000)
+$(error SIX_STEP_JOG requires MOTOR_3508=1 BOARD_R010=1 and 10000 Hz PWM)
+endif
+ifneq ($(filter 1,$(UART_JOG) $(ROTATING_HFI) $(CURRENT_SWEEP) $(COMMISSION_ADC)),)
+$(error SIX_STEP_JOG is a dedicated open-loop bench profile)
+endif
+timing_suffix := $(timing_suffix)-six-step
+endif
+ifeq ($(MOTOR_3508),1)
+ifneq ($(BOARD_R010),1)
+$(error This 3508 board requires BOARD_R010=1)
+endif
+ifneq ($(filter 1,$(ROTATING_HFI)),)
+$(error The existing rotating-HFI test fixture is calibrated for MN501)
+endif
+timing_suffix := $(timing_suffix)-3508
+endif
 CC := $(PREFIX)gcc
 OBJCOPY := $(PREFIX)objcopy
 SIZE := $(PREFIX)size
@@ -62,12 +135,53 @@ C_SOURCES := $(wildcard Application/*.c Application/Config/*.c) \
  $(if $(filter 1,$(ROTATING_HFI)),$(wildcard Bench/*.c)) $(wildcard $(CUBE)/Core/Src/*.c) \
  $(addprefix $(CUBE)/Drivers/STM32G4xx_HAL_Driver/Src/stm32g4xx_,$(addsuffix .c,$(HAL_NAMES)))
 C_SOURCES := $(filter-out Tools/Electrical/motor_identification.c Tools/Electrical/identification_window.c,$(C_SOURCES))
+ifeq ($(SIX_STEP_JOG),1)
+C_SOURCES := $(filter-out Application/system.c,$(C_SOURCES))
+else
+C_SOURCES := $(filter-out Application/six_step_jog.c,$(C_SOURCES))
+endif
 ASM_SOURCES := $(CUBE)/startup_stm32g431xx.s
 INCLUDES := MotorControl/Functions MotorControl/StateMachine $(USER_DIRS) $(CUBE)/Core/Inc $(CUBE)/Drivers/STM32G4xx_HAL_Driver/Inc \
  $(CUBE)/Drivers/STM32G4xx_HAL_Driver/Inc/Legacy \
  $(CUBE)/Drivers/CMSIS/Include $(CUBE)/Drivers/CMSIS/Device/ST/STM32G4xx/Include
 MCU := -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard
 CPPFLAGS := -DUSE_HAL_DRIVER -DSTM32G431xx $(addprefix -I,$(INCLUDES))
+ifneq ($(CONTROL_CURRENT_BANDWIDTH_HZ),)
+CPPFLAGS += -DCONTROL_CURRENT_BANDWIDTH_HZ=$(CONTROL_CURRENT_BANDWIDTH_HZ)
+endif
+ifeq ($(MOTOR_3508),1)
+CPPFLAGS += -DMOTOR_3508
+endif
+ifeq ($(COMMISSION_ADC),1)
+CPPFLAGS += -DCOMMISSION_ADC -DUSER_VECT_TAB_ADDRESS
+endif
+ifeq ($(CURRENT_SWEEP),1)
+CPPFLAGS += -DCURRENT_SWEEP -DUSER_VECT_TAB_ADDRESS
+ifeq ($(CURRENT_PAIR),0)
+CPPFLAGS += -DCURRENT_SWEEP_UV_PAIR
+endif
+ifeq ($(M3508_BENCH),1)
+CPPFLAGS += -DM3508_BENCH
+endif
+ifeq ($(M3508_LOW_SIGNAL),1)
+CPPFLAGS += -DM3508_LOW_SIGNAL
+endif
+ifeq ($(SWEEP_SWD),1)
+CPPFLAGS += -DSWEEP_SWD
+endif
+ifeq ($(M3508_WINDING),1)
+CPPFLAGS += -DM3508_WINDING
+endif
+endif
+ifeq ($(SIX_STEP_JOG),1)
+CPPFLAGS += -DSIX_STEP_JOG -DUSER_VECT_TAB_ADDRESS
+endif
+ifeq ($(BOARD_R010),1)
+CPPFLAGS += -DBOARD_R010
+endif
+ifeq ($(UART_JOG),1)
+CPPFLAGS += -DUART_JOG -DUSER_VECT_TAB_ADDRESS
+endif
 ifneq ($(strip $(HSO_VENDOR_DIR)),)
 HSO_LIBS := $(HSO_VENDOR_DIR)/libHSO.a $(HSO_VENDOR_DIR)/libImpedCorr.a
 CPPFLAGS += -DFIXP_PRECISION_FLOAT -DMOTOR_ENABLE_HSO -DARM_MATH_CM4 -I$(HSO_VENDOR_DIR) -I$(HSO_VENDOR_DIR)/dsp

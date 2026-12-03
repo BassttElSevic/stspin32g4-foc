@@ -7,6 +7,14 @@ PlatformStatus_t Pwm_StartTimebase(void);
  * Call with the power bridge off. Disabling immediately suppresses phase TRGO. */
 void Pwm_SetSamplingEnabled(bool enabled);
 PlatformStatus_t Pwm_Prepare(void);
+#ifdef SIX_STEP_JOG
+enum { PWM_SIX_STEP_MIN_DUTY = 30, PWM_SIX_STEP_MAX_DUTY = 45 };
+/* Queue one six-step sector after bootstrap. U/V/W are 0/1/2.
+ * Duty is per thousand after compensating the timer's deadtime.
+ * Wait for Pwm_SixStepIsActive() before counting a newly accepted sector. */
+PlatformStatus_t Pwm_SixStepSelect(uint8_t source, uint8_t sink, uint16_t duty_permille);
+bool Pwm_SixStepIsActive(void);
+#endif
 /* True after output settling or flying capture, with no active hardware fault.
  * Read from the ADC task before publishing the first control reference. */
 bool Pwm_OutputsReady(void);

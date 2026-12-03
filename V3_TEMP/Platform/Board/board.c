@@ -127,6 +127,15 @@ static PlatformStatus_t configure_opamps(void){
      h->Init.InternalOutput!=ENABLE || h->Init.PowerMode!=OPAMP_POWERMODE_HIGHSPEED ||
      h->Init.TimerControlledMuxmode!=OPAMP_TIMERCONTROLLEDMUXMODE_DISABLE)return PLATFORM_BAD_CONFIG;
   h->Init.PgaGain=codes[i];
+#ifdef CURRENT_SWEEP_UV_PAIR
+  if(j==2u){
+   /* OPAMP3 reaches ADC1_IN12 through PB1. The R010 schematic leaves
+    * PB1 disconnected; OPAINTOEN=1 would disconnect this output pad. */
+   const GPIO_InitTypeDef pin={.Pin=GPIO_PIN_1,.Mode=GPIO_MODE_ANALOG,.Pull=GPIO_NOPULL};
+   HAL_GPIO_Init(GPIOB,&pin);
+   h->Init.InternalOutput=DISABLE;
+  }
+#endif
   if(HAL_OPAMP_Init(h)!=HAL_OK)return PLATFORM_IO_ERROR;
  }
  return PLATFORM_OK;
@@ -231,6 +240,17 @@ PlatformStatus_t Board_Configure(const BoardTiming_t *settings){
  const uint32_t injected_source=ADC_JSQR_JEXTSEL|ADC_JSQR_JEXTEN;
  MODIFY_REG(ADC1->JSQR,injected_source,trigger|edge);
  MODIFY_REG(ADC2->JSQR,injected_source,trigger|edge);
+#ifdef CURRENT_SWEEP_UV_PAIR
+ /* Sample U (OPAMP3/ADC1_IN12) and V (OPAMP2/ADC2_IN16) on the same
+  * trigger. ADC2's second rank keeps its JEOS IRQ later than ADC1. */
+ const uint32_t sweep_rank_mask=ADC_JSQR_JL|ADC_JSQR_JSQ1|ADC_JSQR_JSQ2;
+ const uint32_t sweep_adc1_ranks=12u<<ADC_JSQR_JSQ1_Pos;
+ const uint32_t sweep_adc2_ranks=1u|(16u<<ADC_JSQR_JSQ1_Pos)|(16u<<ADC_JSQR_JSQ2_Pos);
+ MODIFY_REG(ADC1->JSQR,sweep_rank_mask,sweep_adc1_ranks);
+ MODIFY_REG(ADC2->JSQR,sweep_rank_mask,sweep_adc2_ranks);
+ if((ADC1->JSQR&sweep_rank_mask)!=sweep_adc1_ranks ||
+    (ADC2->JSQR&sweep_rank_mask)!=sweep_adc2_ranks)return PLATFORM_IO_ERROR;
+#endif
 #ifdef SHUNT_PROBE_PHASE
  /* PC1/ADC1_IN7 and PC0/ADC2_IN6 provide the equal-duration padding ranks.
   * Regular sampling uses those physical inputs on the opposite converters. */
@@ -275,7 +295,11 @@ PlatformStatus_t Board_Configure(const BoardTiming_t *settings){
  CLEAR_BIT(ADC1->CFGR,ADC_CFGR_JDISCEN|ADC_CFGR_CONT|ADC_CFGR_DMAEN);
  MODIFY_REG(ADC1->SMPR1,ADC_SMPR1_SMP6,(uint32_t)v<<ADC_SMPR1_SMP6_Pos);
  MODIFY_REG(ADC1->SMPR1,ADC_SMPR1_SMP1,(uint32_t)b<<ADC_SMPR1_SMP1_Pos);
+#ifdef CURRENT_SWEEP_UV_PAIR
+ MODIFY_REG(ADC1->SMPR2,ADC_SMPR2_SMP12,(uint32_t)a<<ADC_SMPR2_SMP12_Pos);
+#else
  MODIFY_REG(ADC1->SMPR2,ADC_SMPR2_SMP13,(uint32_t)a<<ADC_SMPR2_SMP13_Pos);
+#endif
  MODIFY_REG(ADC2->SMPR2,ADC_SMPR2_SMP16|ADC_SMPR2_SMP18,
    ((uint32_t)a<<ADC_SMPR2_SMP16_Pos)|((uint32_t)a<<ADC_SMPR2_SMP18_Pos));
  /* CubeMX owns the channel layout. Apply the solved injection settings

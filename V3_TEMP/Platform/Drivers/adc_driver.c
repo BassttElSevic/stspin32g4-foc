@@ -4,6 +4,9 @@
 #include "opamp.h"
 #include "tim.h"
 #include <stddef.h>
+#ifdef M3508_WINDING
+#include "winding_adc_timing.h"
+#endif
 static AdcFrameHandler_t handler;
 static void *context;
 static volatile bool active;
@@ -45,6 +48,13 @@ static volatile struct {uint32_t epoch,irq_delay,service;int32_t previous_exit,c
 #endif
 static volatile uint32_t schedule_failure[7];
 static uint32_t terminal_compares[TERMINAL_MAX_SCANS];
+#ifdef M3508_WINDING
+/* After the moving compare DMA arms the fixed protection aperture. The
+ * second compare restores the first trigger of the following epoch. */
+static volatile uint32_t winding_compares[WINDING_ADC_SCANS];
+static uint32_t winding_triggers[ADC_VOLTAGE_SWEEP_SLOTS], winding_first, winding_anchor;
+static bool winding_grid_valid;
+#endif
 typedef AdcVoltageGroup_t TerminalGroup_t;
 typedef AdcVoltageBank_t VoltageBank_t;
 static TerminalGroup_t terminal_last,terminal_pending;
@@ -69,10 +79,19 @@ static volatile uint32_t bench_voltage_counts[9];
 static volatile uint32_t bench_voltage_partial_next;
 static volatile uint32_t bench_voltage_invalid_snapshot[9];
 
-void Adc_SetPhaseVoltageSweep(bool enabled){sweep_requested=enabled;}
+void Adc_SetPhaseVoltageSweep(bool enabled){
+#ifdef M3508_WINDING
+ sweep_requested=enabled && winding_grid_valid;
+#else
+ sweep_requested=enabled;
+#endif
+}
 
 static uint16_t terminal_scan_count(const BoardTiming_t *t, bool sweep)
 {
+#ifdef M3508_WINDING
+ if(sweep)return WINDING_ADC_SCANS;
+#endif
  return !sweep && t->terminal_stride_ticks?
      t->terminal_scans_per_control:1u;
 }
@@ -84,6 +103,14 @@ static void terminal_start_stream(uint32_t first, uint16_t scans, bool sweep)
  CLEAR_BIT(DMA1_Channel3->CCR,DMA_CCR_EN);
  CLEAR_BIT(DMA1_Channel1->CCR,DMA_CCR_EN);
  CLEAR_BIT(DMA1_Channel2->CCR,DMA_CCR_EN);
+#ifdef M3508_WINDING
+ if(sweep){
+  winding_compares[0]=winding_anchor;
+  winding_compares[1]=winding_triggers[1u];
+  DMA1_Channel3->CMAR=(uint32_t)(uintptr_t)winding_compares;
+ }else DMA1_Channel3->CMAR=(uint32_t)(uintptr_t)terminal_compares;
+ __DMB();
+#endif
  DMA1->IFCR=DMA_IFCR_CGIF1|DMA_IFCR_CGIF2|DMA_IFCR_CGIF3;
  DMA1_Channel1->CMAR=(uint32_t)(uintptr_t)w_bus_dma.rank;
  DMA1_Channel1->CNDTR=4u*scans;
@@ -118,7 +145,7 @@ __attribute__((optimize("O2"),noinline)) void Adc_PhaseVoltageOnEpoch(uint32_t e
   const uint32_t bank_flag=terminal_pending.bank?(DMA_ISR_TCIF1|DMA_ISR_TCIF2):
                                                  (DMA_ISR_HTIF1|DMA_ISR_HTIF2);
   const uint32_t bank_end=(terminal_pending.bank?4u:2u)*terminal_pending.scans;
-  const bool first_compare_ran=terminal_pending.scans>1u &&
+  const bool first_compare_ran=terminal_pending.slot==ADC_VOLTAGE_FIXED_SLOT && terminal_pending.scans>1u &&
       compare_remain+1u==terminal_pending.scans &&
       read_tick<t->terminal_first_ticks+t->terminal_stride_ticks;
   const bool partial_next=first_compare_ran && (remain!=bank_end || other_remain!=bank_end);
@@ -126,7 +153,7 @@ __attribute__((optimize("O2"),noinline)) void Adc_PhaseVoltageOnEpoch(uint32_t e
        (other_remain==bank_end || (first_compare_ran && bank_end-other_remain<=2u));
   const uint32_t markers=DMA_ISR_HTIF1|DMA_ISR_TCIF1|DMA_ISR_HTIF2|DMA_ISR_TCIF2;
   terminal_last=terminal_pending;
-  terminal_last.valid=(flags&markers)==bank_flag && completed_bank &&
+  terminal_last.valid=terminal_pending.valid && (flags&markers)==bank_flag && completed_bank &&
       !(flags&(DMA_ISR_TEIF1|DMA_ISR_TEIF2)) && !((adc_flags|other_flags)&ADC_ISR_OVR) &&
       (tim_flags&TIM_SR_UIF) &&
       (terminal_pending.scans==1u || ((flags&DMA_ISR_TCIF3) && !(flags&DMA_ISR_TEIF3) &&
@@ -134,6 +161,7 @@ __attribute__((optimize("O2"),noinline)) void Adc_PhaseVoltageOnEpoch(uint32_t e
   VoltageBank_t *saved=&saved_bank[terminal_last.sequence&1u];
   saved->group.valid=false;
   uint32_t uv_sum=0,wb_sum=0,clipped=0;
+  unsigned mean_scans=terminal_last.scans;
   if(terminal_last.valid){
    const unsigned first_pair=terminal_pending.scans*terminal_pending.bank;
    for(unsigned j=0;j<terminal_pending.scans;++j){
@@ -142,11 +170,21 @@ __attribute__((optimize("O2"),noinline)) void Adc_PhaseVoltageOnEpoch(uint32_t e
     uv_sum+=uv;wb_sum+=wb;clipped|=invalid_pair(uv,wb);
    }
    __DMB();saved->group=terminal_last;
+   /* The winding profile keeps the normal bank's final VM aperture in
+    * the last pair even when its first compare rotates across the carrier. */
    vbus_sample=saved->wb[2u*terminal_pending.scans-1u];
+#ifdef M3508_WINDING
+   if(terminal_last.slot!=ADC_VOLTAGE_FIXED_SLOT){
+    uv_sum=saved->uv_pair[WINDING_ADC_MOVING_OFFSET/2u];
+    wb_sum=saved->wb_pair[WINDING_ADC_MOVING_OFFSET/2u];
+    clipped=invalid_pair(uv_sum,wb_sum);
+    mean_scans=1u; /* group.tick describes only the moving conversion. */
+   }
+#endif
   }else vbus_sample=UINT16_MAX;
   volatile MeanRanks *mean=&mean_ranks[terminal_last.sequence%MEAN_HISTORY];
   mean->tick=terminal_last.tick;mean->uv=uv_sum;mean->wb=wb_sum;
-  mean->scans=terminal_last.valid?terminal_last.scans:0u;mean->clipped=clipped!=0u;
+  mean->scans=terminal_last.valid?mean_scans:0u;mean->clipped=clipped!=0u;
   __DMB();mean->epoch=terminal_last.sequence;
   if(other_flags&ADC_ISR_OVR)__HAL_ADC_CLEAR_FLAG(&hadc1,ADC_FLAG_OVR);
   if(terminal_last.valid && partial_next)++bench_voltage_partial_next;
@@ -181,18 +219,42 @@ __attribute__((optimize("O2"),noinline)) void Adc_PhaseVoltageOnEpoch(uint32_t e
 
  const bool requested=sweep_requested;
  const bool needs_resync=terminal_armed && !terminal_last.valid;
+#ifdef M3508_WINDING
+ const uint32_t old_first=sweep_active?winding_first:t->terminal_first_ticks;
+ const uint32_t new_first=requested?winding_first:t->terminal_first_ticks;
+ const uint32_t initial_compare=requested?winding_triggers[0]:t->terminal_first_ticks;
+#else
  const uint32_t old_first=sweep_active?t->terminal_sweep_start_ticks:t->terminal_first_ticks;
  const uint32_t new_first=requested?t->terminal_sweep_start_ticks:t->terminal_first_ticks;
+ const uint32_t initial_compare=new_first;
+#endif
  /* Reconfigure only between bursts. In ordinary FOC both DMA channels run
   * continuously and the ISR does not program the next voltage compare. */
  const bool reconfigured=(requested!=sweep_active || needs_resync) &&
     (TIM3->CR1&TIM_CR1_CEN) &&
     TIM3->CNT+t->commit_guard_ticks<(old_first<new_first?old_first:new_first);
- if(reconfigured)terminal_start_stream(new_first,terminal_scan_count(t,requested),requested);
+ if(reconfigured)terminal_start_stream(initial_compare,terminal_scan_count(t,requested),requested);
  uint32_t reference=t->terminal_reference_ticks;
  uint8_t slot=ADC_VOLTAGE_FIXED_SLOT;
+ bool prepared=true;
  const uint16_t scans=terminal_scan_count(t,sweep_active);
  if(sweep_active){
+#ifdef M3508_WINDING
+  if(!reconfigured){
+   const uint8_t next_slot=(uint8_t)((sweep_slot+1u)%ADC_VOLTAGE_SWEEP_SLOTS);
+   /* CCR1 already holds this slot from the previous fixed compare.
+    * Editing the next DMA target after the first match could splice epochs. */
+   prepared=(TIM3->CR1&TIM_CR1_CEN) && TIM3->CNT+t->commit_guard_ticks<winding_first &&
+            TIM3->CCR1==winding_triggers[next_slot] && DMA1_Channel3->CNDTR==WINDING_ADC_SCANS;
+   if(prepared){
+    winding_compares[1]=winding_triggers[(next_slot+1u)%ADC_VOLTAGE_SWEEP_SLOTS];
+    __DMB();
+    sweep_slot=next_slot;
+   }else vbus_sample=UINT16_MAX; /* No certified schedule for this control frame. */
+  }
+  slot=sweep_slot;
+  reference=Timing_VoltageCenterTicks(t,winding_triggers[slot],1u);
+#else
   uint32_t trigger=TIM3->CCR1;
   const uint8_t next_slot=(uint8_t)((sweep_slot+1u)%ADC_VOLTAGE_SWEEP_SLOTS);
   const uint32_t next=t->terminal_sweep_start_ticks+(t->pwm_period_ticks*next_slot)/ADC_VOLTAGE_SWEEP_SLOTS;
@@ -203,10 +265,11 @@ __attribute__((optimize("O2"),noinline)) void Adc_PhaseVoltageOnEpoch(uint32_t e
   }
   slot=sweep_slot;
   reference=Timing_VoltageCenterTicks(t,trigger,scans);
+#endif
  }
  terminal_pending=(TerminalGroup_t){
   .sequence=id,.tick=epoch+reference,
-  .scans=scans,.slot=slot,.bank=terminal_bank
+  .scans=scans,.slot=slot,.bank=terminal_bank,.valid=prepared
  };
  terminal_bank^=1u;
  terminal_armed=true;
@@ -239,12 +302,19 @@ __attribute__((optimize("Os"),noinline)) PlatformStatus_t Adc_DecodePhaseBank(co
  *out=(PhaseVoltageSample_t){.sequence=group.sequence,.reference_tick=group.tick,.slot=group.slot};
  if(!group.valid || !group.scans || group.scans>TERMINAL_MAX_SCANS)return PLATFORM_NO_DATA;
  const BoardTiming_t *t=Board_Timing();
+ unsigned measured_scans=group.scans;
+#ifdef M3508_WINDING
+ if(group.slot!=ADC_VOLTAGE_FIXED_SLOT){
+  if(group.scans!=WINDING_ADC_SCANS)return PLATFORM_INVALID_DATA;
+  measured_scans=1u; /* The first pair carries the timestamped moving sample. */
+ }
+#endif
 
  /* The G431 is little-endian. Each 32-bit load contains both ADC ranks.
   * Bit 12 detects a 12-bit rail after adding 5 (phase) or 9 (bus). */
  _Static_assert(TERMINAL_MAX_SCANS*4095u<=65535u,"ADC sums must fit each halfword");
  uint32_t uv_sum=0,wb_sum=0,invalid=0;
- for(unsigned k=0;k<group.scans;++k){
+ for(unsigned k=0;k<measured_scans;++k){
   const uint32_t uv=bank->uv_pair[k],wb=bank->wb_pair[k];
   invalid|=invalid_pair(uv,wb);
   uv_sum+=uv;wb_sum+=wb;
@@ -253,13 +323,13 @@ __attribute__((optimize("Os"),noinline)) PlatformStatus_t Adc_DecodePhaseBank(co
  const uint32_t sum[3]={(uint16_t)uv_sum,uv_sum>>16u,(uint16_t)wb_sum};
  const uint32_t vbus_sum=wb_sum>>16u;
 
- const bool eight=group.scans==8u;
- const float reciprocal=eight?0.125f:1.0f/group.scans;
+ const bool eight=measured_scans==8u;
+ const float reciprocal=eight?0.125f:1.0f/measured_scans;
  out->bus_mean_v=vbus_sum*(t->vbus_volts_per_count*reciprocal);
  float ratio=t->terminal_volts_per_count*reciprocal;
  for(unsigned phase=0;phase<3u;++phase){
   out->raw[phase]=eight?(uint16_t)((sum[phase]+4u)>>3u):
-      (uint16_t)((sum[phase]+group.scans/2u)/group.scans);
+      (uint16_t)((sum[phase]+measured_scans/2u)/measured_scans);
   out->volts[phase]=sum[phase]*ratio;
  }
  out->valid=true;
@@ -368,6 +438,17 @@ __attribute__((optimize("Os"),noinline)) PlatformStatus_t Adc_Start(void){
  ADC1->SQR1=regular_sequence;
  SET_BIT(ADC1->CFGR,ADC_EXTERNALTRIGCONVEDGE_RISINGFALLING);
  const BoardTiming_t *t=Board_Timing();
+#ifdef M3508_WINDING
+ winding_grid_valid=WindingAdc_GridValid(t);
+ if(winding_grid_valid){
+  winding_anchor=WindingAdc_AnchorTrigger(t);
+  winding_first=winding_anchor;
+  for(unsigned slot=0;slot<ADC_VOLTAGE_SWEEP_SLOTS;++slot){
+   winding_triggers[slot]=WindingAdc_MovingTrigger(t,slot);
+   if(winding_triggers[slot]<winding_first)winding_first=winding_triggers[slot];
+  }
+ }
+#endif
  uint16_t scans=terminal_scan_count(t,false);
  for(uint32_t i=1;i<scans;++i)terminal_compares[i-1u]=t->terminal_first_ticks+i*t->terminal_stride_ticks;
  /* The last match schedules the first compare of the next epoch. A value
@@ -441,9 +522,10 @@ void Adc_OnInterrupt(void){
  AdcFrame_t f;
  f.carrier_complete=false;f.valid_rank_mask=0;f.raw[0]=0;f.reference_tick=0;
  f.frame_seq=++sequence;f.control_epoch=id;f.irq_tick=irq_tick;
- /* ADC2 is the longer sequence: U=OPAMP3, V=OPAMP2; ADC1 W completed first.
-  * Require a fresh ADC1 JEOS every frame, never reuse its previous W sample. */
-#if BOARD_SELECT_CURRENT_PAIR
+ /* ADC2 is the longer sequence. Require a fresh ADC1 JEOS every frame. */
+#if defined(CURRENT_SWEEP_UV_PAIR)
+ f.raw[1]=(uint16_t)ADC1->JDR1;f.raw[2]=(uint16_t)ADC2->JDR1;
+#elif BOARD_SELECT_CURRENT_PAIR
  f.current_pair_vw=current_pair_vw;
  const uint16_t first=(uint16_t)ADC2->JDR1,second=(uint16_t)ADC2->JDR2;
  f.raw[1]=f.current_pair_vw?second:first;
@@ -464,7 +546,9 @@ void Adc_OnInterrupt(void){
 #else
  f.raw[1]=(uint16_t)ADC2->JDR1;f.raw[2]=(uint16_t)ADC2->JDR2;
 #endif
-#ifdef SHUNT_PROBE_PHASE
+#if defined(CURRENT_SWEEP_UV_PAIR)
+ f.raw[3]=0; /* No raw W sample in this two-shunt profile. */
+#elif defined(SHUNT_PROBE_PHASE)
  f.raw[3]=(uint16_t)ADC1->JDR3;
 #else
  f.raw[3]=(uint16_t)ADC1->JDR1;

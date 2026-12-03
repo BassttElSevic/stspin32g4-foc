@@ -19,6 +19,18 @@ enum { OFF,LOW_PENDING,
 static volatile unsigned phase;
 static volatile bool started;
 static uint32_t phase_ms,phase_cycle;
+#ifdef SIX_STEP_JOG
+enum { SIX_STEP_IDLE, SIX_STEP_BLANKING, SIX_STEP_CHARGING, SIX_STEP_LATCH, SIX_STEP_ACTIVE };
+static volatile unsigned six_step_state;
+static uint32_t six_step_epoch,six_step_ticks,six_step_masks,six_step_low_mask;
+static uint8_t six_step_source;
+static void six_step_set_gate_modes(uint32_t modes)
+{
+ GPIOE->BSRR=0x3f000000u;
+ GPIOE->MODER=(GPIOE->MODER&~GATE_MODE_MASK)|modes;
+ __DSB();
+}
+#endif
 #ifdef MOTOR_ENABLE_HSO
 static volatile uint32_t flying_end_cycle,flying_pins;
 #endif
@@ -27,6 +39,9 @@ void Pwm_Disable(void){
  uint32_t k=Board_EnterCritical();
  TIM1->BDTR&=~TIM_BDTR_MOE;TIM1->DIER&=~TIM_DIER_BIE;
  GPIOE->BSRR=0x3f000000u;GPIOE->MODER=(GPIOE->MODER&~GATE_MODE_MASK)|GATE_MODE_OFF;
+#ifdef SIX_STEP_JOG
+ six_step_state=SIX_STEP_IDLE;
+#endif
  phase=OFF;CarrierClock_StopExpectingCommit();
  __DSB();Board_ExitCritical(k);
 }
@@ -69,6 +84,34 @@ __attribute__((optimize("Os"),noinline)) PlatformStatus_t Pwm_StartTimebase(void
 }
 bool Pwm_AdvanceBridge(uint32_t id){
  (void)id;
+#ifdef SIX_STEP_JOG
+ if (six_step_state!=SIX_STEP_IDLE && Pwm_IsHardwareFaultActive()) {
+  Pwm_Disable();
+  Board_EmergencyDisable();
+  return false;
+ }
+ if (six_step_state==SIX_STEP_BLANKING && id==six_step_epoch) {
+  /* At least one complete bridge-off carrier has elapsed with zero CCRs.
+   * Clamp only the next source phase so its bootstrap can recharge. */
+  const BoardTiming_t *t=Board_Timing();
+  const uint32_t charge_ticks=(t->tick_hz/1000000u)*BOARD_FLY_BOOTSTRAP_US;
+  six_step_set_gate_modes(six_step_low_mask);
+  six_step_epoch=id+(charge_ticks+t->control_ticks-1u)/t->control_ticks+1u;
+  six_step_state=SIX_STEP_CHARGING;
+ } else if (six_step_state==SIX_STEP_CHARGING && id+1u==six_step_epoch) {
+  switch (six_step_source) {
+   case 0u: TIM1->CCR1=six_step_ticks; break;
+   case 1u: TIM1->CCR2=six_step_ticks; break;
+   default: TIM1->CCR3=six_step_ticks; break;
+  }
+  six_step_state=SIX_STEP_LATCH;
+ } else if (six_step_state==SIX_STEP_LATCH && id==six_step_epoch) {
+  /* The timer loaded the new CCR at this update. Both the PWM source
+   * pair and the fixed sink low side are still protected by TIM1 Break. */
+  six_step_set_gate_modes(six_step_masks);
+  six_step_state=SIX_STEP_ACTIVE;
+ }
+#endif
 #ifdef MOTOR_ENABLE_HSO
  if(phase==FLY_LOW_PENDING){
   if(!Pwm_IsHardwareFaultActive() && enable_gate_pins(flying_pins))phase=FLY_CHARGING;
@@ -123,7 +166,12 @@ PlatformStatus_t Pwm_Prepare(void){
   }break;
  case PRECHARGE:
   if(now-phase_ms>=BOARD_BOOTSTRAP_MS){
+#ifdef SIX_STEP_JOG
+   /* Release all three windings while the application prepares a sector. */
+   six_step_set_gate_modes(GATE_MODE_OFF);
+#else
    /* Hold the zero vector through the final output-settling interval. */
+#endif
    equal(0u);phase_cycle=CarrierClock_Sequence();phase_ms=now;phase=OUTPUT_SETTLING;
   }break;
  case OUTPUT_SETTLING:
@@ -134,6 +182,48 @@ PlatformStatus_t Pwm_Prepare(void){
  if(result==PLATFORM_IO_ERROR)Pwm_Disable();
  Board_ExitCritical(k);return result;
 }
+#ifdef SIX_STEP_JOG
+PlatformStatus_t Pwm_SixStepSelect(uint8_t source,uint8_t sink,uint16_t duty_permille)
+{
+ if (source>=3u || sink>=3u || source==sink ||
+     duty_permille<PWM_SIX_STEP_MIN_DUTY || duty_permille>PWM_SIX_STEP_MAX_DUTY)
+  return PLATFORM_BAD_CONFIG;
+
+ const BoardTiming_t *t=Board_Timing();
+ /* Center-aligned PWM generates two timer ticks per CCR count. TIM1 delays
+  * the high-side turn-on edge by one deadtime when both outputs are enabled. */
+ const uint32_t deadtime_ticks=(uint32_t)(t->deadtime_s*(float)t->pwm_timer_hz+0.5f);
+ const uint32_t ccr=(t->pwm_arr*duty_permille+500u)/1000u+deadtime_ticks/2u;
+ if (t->pwm_psc!=0u || ccr==0u || ccr>t->max_phase_ccr)
+  return PLATFORM_BAD_CONFIG;
+
+ const unsigned source_low=16u+4u*source; /* PE8/10/12 are CH1N/2N/3N. */
+ const unsigned sink_low=16u+4u*sink;
+ const uint32_t key=Board_EnterCritical();
+ PlatformStatus_t status=PLATFORM_OK;
+ if (Pwm_IsHardwareFaultActive() || !CarrierClock_Valid()) {
+  status=PLATFORM_IO_ERROR;
+ } else if (phase!=RUNNING || (six_step_state!=SIX_STEP_IDLE && six_step_state!=SIX_STEP_ACTIVE)) {
+  status=PLATFORM_BUSY;
+ } else {
+  six_step_set_gate_modes(GATE_MODE_OFF);
+  equal(0u);
+  six_step_source=source;
+  six_step_ticks=ccr;
+  /* A 01 field means GPIO low and a 10 field means alternate function. */
+  six_step_low_mask=(GATE_MODE_OFF&~(3u<<source_low))|(2u<<source_low);
+  six_step_masks=(six_step_low_mask&~((3u<<(source_low+2u))|(3u<<sink_low)))|
+                  (2u<<(source_low+2u))|(2u<<sink_low);
+  six_step_epoch=CarrierClock_Sequence()+2u;
+  __DSB();
+  six_step_state=SIX_STEP_BLANKING;
+ }
+ Board_ExitCritical(key);
+ return status;
+}
+bool Pwm_SixStepIsActive(void)
+{ return six_step_state==SIX_STEP_ACTIVE && !Pwm_IsHardwareFaultActive(); }
+#endif
 static bool preload_window(const BoardTiming_t *t)
 {
  return !CarrierClock_Committed() && CarrierClock_Valid() &&

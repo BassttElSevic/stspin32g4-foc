@@ -3,7 +3,12 @@
 /* SI gains: V/A and V/(A*s). AUTO_RL derives gains from R/L and bandwidth. */
 #define CONTROL_CURRENT_PI_AUTO_RL 1
 #ifndef CONTROL_CURRENT_BANDWIDTH_HZ
+#ifdef MOTOR_3508
+/* Initial loop design target in Hz; measure the closed-loop response on the bench. */
+#define CONTROL_CURRENT_BANDWIDTH_HZ 300.0f
+#else
 #define CONTROL_CURRENT_BANDWIDTH_HZ 1000.0f
+#endif
 #endif
 #define CONTROL_CURRENT_KP 0.2f
 #define CONTROL_CURRENT_KI 50.0f
@@ -46,7 +51,11 @@
 #define CONTROL_HSO_SPEED_RAMP_RPM_S 1000.0f
 #endif
 /* Peak opposing-torque current below the taper voltage. */
-#if defined(HFI_FW_TRIAL)
+#if defined(BOARD_R010)
+#define CONTROL_BRAKE_MAX_A 0.50f
+#define CONTROL_BRAKE_TAPER_V 25.0f
+#define CONTROL_BRAKE_CUTOFF_V 26.8f
+#elif defined(HFI_FW_TRIAL)
 #define CONTROL_BRAKE_MAX_A FW_TRIAL_BRAKE_IQ_MAX_A
 #define CONTROL_BRAKE_TAPER_V 25.0f
 #define CONTROL_BRAKE_CUTOFF_V 26.8f

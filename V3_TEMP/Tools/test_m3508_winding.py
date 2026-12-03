@@ -1,0 +1,271 @@
+"""Replay quantized synthetic winding measurements through the binary protocol and fitter."""
+import contextlib
+import copy
+import io
+import json
+import math
+import struct
+import unittest
+
+import m3508_winding as host
+from winding_fit import analyze
+
+
+FS = 15_017.67
+HALF = 2048
+SQRT3 = math.sqrt(3)
+TAU = 42.727e-6
+V_LSB, I_LSB = 0.00886447, 0.00537199
+RESISTANCE = 0.194
+LAA, LAB, LBB = 97e-6, 14e-6, 105e-6
+REFERENCES = (0.16, -0.16, -0.32, 0.32, 0.32, -0.32, -0.16, 0.16)
+GAINS = (1.001, 0.999, 1.0005)
+OFFSETS = (0.003, -0.004, 0.010)
+
+
+def packet(tag, fmt, fields):
+    """Firmware layout and bit-by-bit CRC, independent of the host decoder."""
+    data = tag + struct.pack("<" + fmt, *fields)
+    crc = 0xffff
+    for byte in data:
+        crc ^= byte << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ (0x1021 if crc & 0x8000 else 0)) & 0xffff
+    return (data + struct.pack("<H", crc)).hex()
+
+
+def read_adc(volts, phase):
+    value = volts*GAINS[phase] + OFFSETS[phase]
+    return round(value/V_LSB)*V_LSB
+
+
+def clarke(uvw):
+    u, v, w = uvw
+    return (2*u-v-w)/3, (v-w)/SQRT3
+
+
+def terminals(alpha, beta, common):
+    uvw = (alpha, (-alpha+SQRT3*beta)/2, (-alpha-SQRT3*beta)/2)
+    return [read_adc(common+component, phase) for phase, component in enumerate(uvw)]
+
+
+def shunts(alpha, beta):
+    # This aperture senses U and W with independent R010 ADCs. Reconstruct V.
+    u = round(alpha/I_LSB)*I_LSB
+    w = round((-alpha-SQRT3*beta)/(2*I_LSB))*I_LSB
+    return clarke((u, -u-w, w))
+
+
+def carrier(slot):
+    angle = math.tau*slot/32
+    return 1.2*math.cos(angle) + 0.15*math.sin(3*angle)
+
+
+def make_run():
+    packets = {"CAP": packet(b"MWC1", "4B6f", (1, 8, 3, 2, TAU, V_LSB, I_LSB, .30, 1.5, 1))}
+    for stage, duty in enumerate((.46, .54, .46)):
+        for half in range(2):
+            bus = 23.8 + .03*stage + .04*half
+            for grid in range(2):
+                slots = range(grid, 32, 2)
+                volts = [sum(read_adc(bus*duty + carrier(s), p) for s in slots)/len(slots)
+                         for p in range(3)]
+                idx = 4*stage+2*half+grid
+                packets[f"C{idx:02}"] = packet(b"MWK1", "4BH5f",
+                        (stage, half, grid, 0, HALF//2, duty, bus, *volts))
+    for stage, ref in enumerate(REFERENCES):
+        for half in range(2):
+            for grid in range(2):
+                slots = range(grid, 32, 2)
+                volts = [clarke(terminals(ref*RESISTANCE, 0, 12+.01*half+carrier(s)))[0]
+                         for s in slots]
+                idx = 4*stage+2*half+grid
+                packets[f"R{idx:02}"] = packet(b"MWD1", "4BH3f",
+                        (stage, half, grid, 0, HALF//2, ref, shunts(ref, 0)[0], sum(volts)/len(volts)))
+    for axis in range(2):
+        for tone, cycles in enumerate((21, 41, 71)):
+            freq = FS*cycles/HALF
+            jw = 1j*math.tau*freq
+            i1, i2 = ((.21-.03j, .035+.015j), (.034-.021j, .20-.04j))[axis]
+            u = ((RESISTANCE+jw*LAA)*i1 + jw*LAB*i2)/(1+jw*TAU)
+            v = (jw*LAB*i1 + (RESISTANCE+jw*LBB)*i2)/(1+jw*TAU)
+            for half in range(2):
+                sums = [[0j]*4 for _ in range(2)]
+                for n in range(HALF):
+                    slot = (n + 7*tone + axis) % 32
+                    angle = math.tau*n*cycles/HALF
+                    ph = complex(math.cos(angle), math.sin(angle))
+                    currents = shunts((i1*ph).real, (i2*ph).real)
+                    measured = terminals((u*ph).real, (v*ph).real, 12+.01*half+carrier(slot))
+                    samples = (*currents, *clarke(measured))
+                    for channel, sample in enumerate(samples):
+                        sums[slot%2][channel] += sample*ph.conjugate()
+                for grid, components in enumerate(sums):
+                    order = (axis, 1-axis, 2+axis, 3-axis)
+                    fields = []
+                    for k in order:
+                        phasor = components[k] * 4/HALF
+                        fields.extend((phasor.real, phasor.imag))
+                    index = 4*(3*axis+tone)+2*half+grid
+                    packets[f"M{index:02}"] = packet(b"MWA1", "4BH10f",
+                            (axis, tone, half, grid, HALF//2, freq, .30, *fields))
+    return {"format": "MWC1-crc16-v1", "completed_stages": 17, "packets": packets,
+            "status": {"app": 2, "fault": 0, "sweep": 2, "flags": 5,
+                       "bus_v": 24.0, "progress": 1.0, "detail": 0}}
+
+
+def revise(run, name, fmt, change):
+    raw = bytes.fromhex(run["packets"][name])
+    values = list(struct.unpack("<"+fmt, raw[4:-2]))
+    change(values)
+    run["packets"][name] = packet(raw[:4], fmt, values)
+
+
+def fit(run):
+    packets = run["packets"]
+    decoded = {name: host.decode(name, bytes.fromhex(data)) for name,data in packets.items()}
+    return analyze([v for k,v in decoded.items() if k.startswith("R")],
+                   [v for k,v in decoded.items() if k.startswith("M")], decoded["CAP"])
+
+
+def replay(run):
+    stream = io.StringIO()
+    with contextlib.redirect_stdout(stream):
+        status = host.evaluate(json.loads(json.dumps(run)))
+    return status, stream.getvalue()
+
+
+class WindingTests(unittest.TestCase):
+    def test_two_bus_readings_and_fault_packet(self):
+        capture = (1, 1, 0, 0, 256, 1801, 1883, 33, 51, 76, 1842, 1840*256,
+                   1777, 2368, 1859, 1860*256)
+        encoded = bytes.fromhex(packet(b"MWV2", "4B7HI3HI", capture))
+        self.assertEqual(host.decode("V01", encoded), capture)
+        invalid = (*capture[:14], 2000, capture[15])
+        with self.assertRaises(ValueError):
+            host.decode("V01", bytes.fromhex(packet(b"MWV2", "4B7HI3HI", invalid)))
+        # A moving-point excursion can be kept alongside an in-range protection sample.
+        event = (4, 0, 12, 0, 435, 1859, 1859, 2368, 2340, 2321, 2328, 99, 30000)
+        self.assertEqual(host.decode("E00", bytes.fromhex(packet(b"MWE1", "4B7H2I", event))), event)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.reference = make_run()
+
+    def setUp(self):
+        self.run_data = copy.deepcopy(self.reference)
+
+    def test_coupled_motor_with_adc_quantization_and_carrier(self):
+        self.assertEqual(len(self.reference["packets"]), 69)
+        valid, summary = replay(self.reference)
+        self.assertTrue(valid, summary)
+        result = fit(self.reference)
+        for key, truth in (("rs_ohm", RESISTANCE), ("l_alpha_h", LAA), ("l_beta_h", LBB)):
+            self.assertAlmostEqual(result[key], truth, delta=.02*truth)
+        self.assertGreater(result["rs_spread_ohm"], 0)
+
+    def test_crc_and_slot_identity(self):
+        data = bytearray.fromhex(self.run_data["packets"]["M08"])
+        data[13] ^= 0x08
+        self.run_data["packets"]["M08"] = data.hex()
+        with self.assertRaisesRegex(ValueError, "CRC"):
+            replay(self.run_data)
+        self.run_data["packets"]["M08"] = self.reference["packets"]["M09"]
+        with self.assertRaisesRegex(ValueError, "axis|grid"):
+            replay(self.run_data)
+
+    def test_weak_terminal_voltage_does_not_discard_dc(self):
+        def attenuate(r):
+            for i in range(11, 15):
+                r[i] *= .08
+        for name in self.reference["packets"]:
+            if name.startswith("M"):
+                revise(self.run_data, name, "4BH10f", attenuate)
+        self.assertFalse(replay(self.run_data)[0])
+        result = fit(self.run_data)
+        self.assertIsNotNone(result["rs_ohm"])
+        self.assertIsNone(result["l_alpha_h"])
+        self.assertIsNone(result["l_beta_h"])
+        self.assertTrue(any("two terminal ADC codes" in s for s in result["diagnostics"]))
+
+    def test_reversed_dc_drift_does_not_discard_ac(self):
+        def drift(r):
+            if r[0] >= 4:
+                r[-1] += .045
+        for n in range(32):
+            revise(self.run_data, f"R{n:02}", "4BH3f", drift)
+        self.assertFalse(replay(self.run_data)[0])
+        result = fit(self.run_data)
+        self.assertIsNone(result["rs_ohm"])
+        self.assertIsNotNone(result["l_alpha_h"])
+        self.assertIsNotNone(result["l_beta_h"])
+
+    def test_odd_grid_response_bias(self):
+        def bias(r):
+            for k in range(11, 15):
+                r[k] *= 2.0
+        for idx in range(1, 24, 2):
+            revise(self.run_data, f"M{idx:02}", "4BH10f", bias)
+        result = fit(self.run_data)
+        self.assertFalse(replay(self.run_data)[0])
+        self.assertIsNone(result["l_beta_h"])
+        self.assertTrue(any("halves/grids" in s for s in result["diagnostics"]))
+
+    def test_parallel_current_excitations(self):
+        for idx in range(12):
+            raw = bytes.fromhex(self.reference["packets"][f"M{idx:02}"])
+            alpha = struct.unpack("<4BH10f", raw[4:-2])
+            def parallel(r):
+                # Beta injection reproduces the same current vector, with
+                # primary/cross order reversed by the wire protocol.
+                r[7:11] = (*alpha[9:11], *alpha[7:9])
+            revise(self.run_data, f"M{12+idx:02}", "4BH10f", parallel)
+        self.assertFalse(replay(self.run_data)[0])
+        self.assertTrue(any("singular" in s for s in fit(self.run_data)["diagnostics"]))
+
+    def test_nonreciprocal_transfer(self):
+        def nonreciprocal(r):
+            # Add a one-way 0.35-ohm transfer from alpha current to beta
+            # voltage. Scalar V_axis/I_axis alone would miss this wiring error.
+            i_pos, v_pos = (7, 13) if r[0] == 0 else (9, 11)
+            delta = .35*complex(*r[i_pos:i_pos+2]) / (1+1j*math.tau*r[5]*TAU)
+            r[v_pos] += delta.real
+            r[v_pos+1] += delta.imag
+        for idx in range(24):
+            revise(self.run_data, f"M{idx:02}", "4BH10f", nonreciprocal)
+        self.assertFalse(replay(self.run_data)[0])
+        self.assertTrue(any("nonreciprocal" in s for s in fit(self.run_data)["diagnostics"]))
+
+    def test_frequency_dependent_inductance(self):
+        def extra_inductance(r):
+            for i, v in ((7,11), (9,13)):
+                jw = 1j*math.tau*r[5]
+                delta = jw*90e-6*complex(*r[i:i+2])/(1+jw*TAU)
+                r[v] += delta.real
+                r[v+1] += delta.imag
+        for idx in (*range(8,12), *range(20,24)):
+            revise(self.run_data, f"M{idx:02}", "4BH10f", extra_inductance)
+        self.assertFalse(replay(self.run_data)[0])
+        self.assertTrue(any("across qualified frequencies" in s for s in fit(self.run_data)["diagnostics"]))
+
+    def test_misscaled_divider_blocks_even_a_consistent_fit(self):
+        def corrupt_u_gain(r):
+            r[7] *= .7
+        for idx in range(12):
+            revise(self.run_data, f"C{idx:02}", "4BH5f", corrupt_u_gain)
+        valid, detail = replay(self.run_data)
+        self.assertFalse(valid)
+        self.assertIn("common-mode gain", detail)
+        self.assertNotIn("L_alpha:", detail)
+
+    def test_aborted_run_and_live_bridge_never_qualify(self):
+        self.run_data["completed_stages"] = 11
+        self.run_data["status"].update(sweep=3, progress=11/17)
+        self.assertFalse(replay(self.run_data)[0])
+        self.run_data = copy.deepcopy(self.reference)
+        self.run_data["status"]["flags"] |= 2
+        self.assertFalse(replay(self.run_data)[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

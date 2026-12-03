@@ -2,7 +2,13 @@
 #define ADC_DRIVER_H
 #include "board.h"
 #include "phase_voltage_sample.h"
-enum {ADC_VBUS_RANK_MASK=1u,ADC_PHASE_RANK_MASK=14u};
+enum {ADC_VBUS_RANK_MASK=1u,
+#ifdef CURRENT_SWEEP_UV_PAIR
+      ADC_PHASE_RANK_MASK=6u /* simultaneous U and V */
+#else
+      ADC_PHASE_RANK_MASK=14u
+#endif
+};
 #if BOARD_SELECT_CURRENT_PAIR
 /* TIM1 epoch handler before the injected trigger. True selects V/W. */
 bool Adc_SelectCurrentPair(bool prefer_v);
