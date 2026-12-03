@@ -10,7 +10,9 @@
 
 enum { AC_BINS=2*M3508_TONES, STAGES=M3508_DC_POINTS+AC_BINS };
 static const unsigned target_hz[M3508_TONES]={
-#ifdef M3508_BANDWIDTH_FINE
+#ifdef M3508_BANDWIDTH_300
+    15,60,95,150,225,265,285,300,325,355,450,700,
+#elif defined(M3508_BANDWIDTH_FINE)
     15,59,66,73,81,88,95,103,110,125,147,300,
 #else
     15,30,45,60,75,150,225,300,450,700,1100,1800,
@@ -46,8 +48,16 @@ static float sine,cosine;
 static bool make_config(float dt,FocConfig_t *config)
 {
     *config=(FocConfig_t){.voltage_limit_v=voltage_limit_v,.modulation_limit=CONTROL_MODULATION_LIMIT};
+#ifdef M3508_PI_TUNED
+    /* Fixed stator axes. Kp = 2*pi*300 Hz*L from the locked-rotor test.
+     * Ki uses the measured small-signal current response to PI voltage commands. */
+    config->id_pi=(PIConfig_t){tau*300.0f*27.8e-6f,1600.0f,dt,-voltage_limit_v,voltage_limit_v};
+    config->iq_pi=(PIConfig_t){tau*300.0f*35.6e-6f,1150.0f,dt,-voltage_limit_v,voltage_limit_v};
+    return PI_ConfigValid(&config->id_pi) && PI_ConfigValid(&config->iq_pi);
+#else
     return DQPI_Tune(MOTOR_NOMINAL_PHASE_R_OHM,MOTOR_NOMINAL_LD_H,MOTOR_NOMINAL_LQ_H,
                      CONTROL_CURRENT_BANDWIDTH_HZ,dt,voltage_limit_v,&config->id_pi,&config->iq_pi);
+#endif
 }
 
 bool CurrentSweep_Begin(float dt,uint32_t tick_hz)

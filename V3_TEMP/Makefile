@@ -100,6 +100,18 @@ $(error M3508_BANDWIDTH_FINE requires M3508_LOW_SIGNAL=1 on the wideband bench)
 endif
 timing_suffix := $(timing_suffix)-fine
 endif
+ifeq ($(M3508_BANDWIDTH_300),1)
+ifneq ($(M3508_BANDWIDTH_FINE),1)
+$(error M3508_BANDWIDTH_300 requires the low-signal fine bandwidth profile)
+endif
+timing_suffix := $(timing_suffix)-target300
+endif
+ifeq ($(M3508_PI_TUNED),1)
+ifneq ($(M3508_BANDWIDTH_FINE),1)
+$(error M3508_PI_TUNED requires the low-signal fine bandwidth profile)
+endif
+timing_suffix := $(timing_suffix)-pituned
+endif
 ifeq ($(SWEEP_SWD),1)
 ifneq ($(M3508_BENCH),1)
 $(error SWEEP_SWD requires the M3508 fixed-axis bench profile)
@@ -199,6 +211,12 @@ CPPFLAGS += -DM3508_LOW_SIGNAL
 endif
 ifeq ($(M3508_BANDWIDTH_FINE),1)
 CPPFLAGS += -DM3508_BANDWIDTH_FINE
+endif
+ifeq ($(M3508_BANDWIDTH_300),1)
+CPPFLAGS += -DM3508_BANDWIDTH_300
+endif
+ifeq ($(M3508_PI_TUNED),1)
+CPPFLAGS += -DM3508_PI_TUNED
 endif
 ifeq ($(SWEEP_SWD),1)
 CPPFLAGS += -DSWEEP_SWD
